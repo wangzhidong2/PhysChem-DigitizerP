@@ -220,6 +220,30 @@ class VelocityKernel(MultiChannelKernel):
         }
 
 
+    # ---------------- 实验参数（网页侧边栏 / MCP） ----------------
+    def param_schema(self):
+        schema = super().param_schema()
+        schema.append({
+            'key': 'window_size', 'label': '速度采样窗口', 'type': 'number',
+            'integer': True, 'min': 5, 'max': 100, 'step': 1, 'unit': '点',
+            'help': '相邻回波差分取平均的点数，越大越平滑'})
+        return schema
+
+    def param_values(self):
+        values = super().param_values()
+        values['window_size'] = int(self.window_size)
+        return values
+
+    def apply_param(self, key, value, cid=None):
+        res = super().apply_param(key, value, cid)
+        if res is not None:
+            return res
+        if key == 'window_size':
+            self.window_size = max(1, int(value))
+            return {'ok': True,
+                    'message': f'采样窗口已设为 {self.window_size} 点'}
+        return None
+
     # ---------------- 命令 ----------------
     def set_window_size(self, value):
         try:

@@ -9,6 +9,7 @@ const POLL_DETAIL_MS = 1000;   // 单窗口数据轮询间隔
 const POLL_OVERVIEW_MS = 3000; // 服务状态 + 模块列表轮询间隔
 const SERIES_LIMIT = 2000;     // 序列降采样点数
 const TOKEN_KEY = 'pcd_token';
+const SIDE_KEY = 'pcd_side_open';  // 参数侧边栏展开状态（全局记忆）
 
 const $ = (id) => document.getElementById(id);
 const desktopEl = $('desktop');
@@ -389,6 +390,11 @@ const MAX_ICON = ('<svg viewBox="0 0 11 11" fill="none" stroke="currentColor">'
 const RESTORE_ICON = ('<svg viewBox="0 0 11 11" fill="none" stroke="currentColor">'
   + '<rect x="0.5" y="2.5" width="8" height="8" stroke-width="1"/>'
   + '<path d="M2.5 2.5 V0.5 H10.5 V8.5 H8.5" stroke-width="1"/></svg>');
+/* 参数侧边栏开关图标（滑杆）：与最大化图标同尺寸，避免标题栏跳动 */
+const SIDE_ICON = ('<svg viewBox="0 0 11 11" fill="none" stroke="currentColor">'
+  + '<path d="M1 3.2h9M1 7.8h9" stroke-width="1"/>'
+  + '<circle cx="3.8" cy="3.2" r="1.5" stroke-width="1"/>'
+  + '<circle cx="7.2" cy="7.8" r="1.5" stroke-width="1"/></svg>');
 
 function createWindow(key) {
   const m = moduleMap.get(key) || { key, name: key };
@@ -411,19 +417,23 @@ function createWindow(key) {
   title.appendChild(el('span', 'win-state', '读取中…'));
   bar.appendChild(title);
   const controls = el('div', 'window-controls');
+  const btnParams = el('button', 'window-control params');
   const btnMin = el('button', 'window-control min', '─');
   const btnMax = el('button', 'window-control max');
   const btnClose = el('button', 'window-control close', '✕');
+  btnParams.innerHTML = SIDE_ICON;
   btnMax.innerHTML = MAX_ICON;
+  btnParams.title = '实验参数（展开 / 收起侧边栏）';
   btnMin.title = '最小化';
   btnMax.title = '最大化 / 还原';
   btnClose.title = '关闭';
-  [btnMin, btnMax, btnClose].forEach((b) => { b.type = 'button'; controls.appendChild(b); });
+  [btnParams, btnMin, btnMax, btnClose].forEach((b) => { b.type = 'button'; controls.appendChild(b); });
   bar.appendChild(controls);
   node.appendChild(bar);
 
-  // 内容
+  // 内容：主栏（实时数据/通道/图表） + 可折叠的实验参数侧边栏
   const content = el('div', 'window-content');
+  const mainBox = el('div', 'win-main');
   const stats = el('div', 'win-stats');
   const statsMap = {};
   [['latest', '最新值'], ['state', '状态'], ['points', '数据点'], ['ylabel', 'Y 轴']].forEach(([f, label]) => {
@@ -434,7 +444,7 @@ function createWindow(key) {
     statsMap[f] = v;
     stats.appendChild(box);
   });
-  content.appendChild(stats);
+  mainBox.appendChild(stats);
   // 多通道管理：每路独立的模式/端口/采样频率/连接/删除
   const channelsBox = el('div', 'win-conn win-channels');
   const channelList = el('div', 'channel-list');
@@ -444,28 +454,52 @@ function createWindow(key) {
   channelsBox.appendChild(el('span', 'conn-label', '通道'));
   channelsBox.appendChild(addChannelBtn);
   channelsBox.appendChild(channelList);
-  content.appendChild(channelsBox);
+  mainBox.appendChild(channelsBox);
   const toolbar = el('div', 'win-toolbar');
-  content.appendChild(toolbar);
+  mainBox.appendChild(toolbar);
   const chartEl = el('div', 'win-chart');
-  content.appendChild(chartEl);
+  mainBox.appendChild(chartEl);
   const params = el('pre', 'win-params', '读取中…');
-  content.appendChild(params);
+  mainBox.appendChild(params);
+  content.appendChild(mainBox);
+
+  // 实验参数侧边栏：字段全部由内核 param_schema 描述，前端不认识任何
+  // 具体传感器；改完 POST 一次，内核广播后各端（含桌面 GUI）自行刷新。
+  const side = el('aside', 'win-side');
+  const sideHead = el('div', 'side-head');
+  sideHead.appendChild(el('span', 'side-title', '实验参数'));
+  const sideClose = el('button', 'side-close', '»');
+  sideClose.type = 'button';
+  sideClose.title = '收起参数栏';
+  sideHead.appendChild(sideClose);
+  const sideBody = el('div', 'side-body');
+  const sideHint = el('div', 'side-hint', '读取中…');
+  side.appendChild(sideHead);
+  side.appendChild(sideBody);
+  side.appendChild(sideHint);
+  content.appendChild(side);
   node.appendChild(content);
   windowsEl.appendChild(node);
 
   const w = {
     key, el: node, chart: null, busy: false, busyCmd: false,
-    state: { minimized: false, maximized: false },
+    state: { minimized: false, maximized: false, sideOpen: sideOpenByDefault() },
     els: {
       title, state: title.querySelector('.win-state'), stats: statsMap, toolbar, chart: chartEl, params,
-      max: btnMax,
+      max: btnMax, paramsBtn: btnParams,
+      side: { box: side, head: sideHead, body: sideBody, hint: sideHint, close: sideClose },
       channels: { box: channelsBox, list: channelList, add: addChannelBtn },
     },
   };
+  if (w.state.sideOpen) node.classList.add('side-open');
+  btnParams.classList.toggle('active', w.state.sideOpen);
 
   // 多通道交互
   addChannelBtn.addEventListener('click', () => addChannel(w, addChannelBtn));
+
+  // 参数侧边栏交互（标题栏按钮展开/收起，栏头 » 收起）
+  sideClose.addEventListener('click', () => toggleSidebar(w, false));
+  btnParams.addEventListener('click', () => toggleSidebar(w));
 
   // 交互
   btnMin.addEventListener('click', () => minimizeWindow(w));
@@ -704,7 +738,8 @@ function onKernelEvent(ev) {
       ((ev.data && ev.data.message) || '未知错误'));
   }
   if (kind === 'channels_changed' || kind === 'collection_changed' ||
-      kind === 'channel_state' || kind === 'error') {
+      kind === 'channel_state' || kind === 'params_changed' ||
+      kind === 'error') {
     scheduleOverview();
   }
   if (ev.key) scheduleWindowRefresh(ev.key);
@@ -769,6 +804,7 @@ async function refreshWindow(w) {
     w.els.stats.ylabel.textContent = yLabel || '—';
     renderControls(w, snap.actions || []);
     syncChannels(w, snap, snap.connection);
+    syncParams(w, snap);
     w.els.params.textContent = typeof snap.params === 'string'
       ? snap.params
       : JSON.stringify(snap.params || {}, null, 1);
@@ -1038,6 +1074,147 @@ function removeChannel(w, ch, btn) {
   channelRequest(w,
     `/api/modules/${encodeURIComponent(w.key)}/channels/${ch.id}`,
     'DELETE', null, btn);
+}
+
+/* ---------- 实验参数侧边栏 ----------
+   字段完全由内核 param_schema 描述（键/标签/类型/范围/选项/单位），
+   前端不认识任何具体传感器；写入统一走 POST /params，由内核按同一份
+   schema 校验，再广播 EVENT_PARAMS_CHANGED 让桌面 GUI 回填控件。 */
+function sideOpenByDefault() {
+  try {
+    const v = localStorage.getItem(SIDE_KEY);
+    if (v !== null) return v === '1';
+  } catch (e) { /* localStorage 不可用：按屏宽兜底 */ }
+  return window.innerWidth >= 900;   // 手机等窄屏默认收起，先把图表留足
+}
+
+function toggleSidebar(w, open) {
+  const next = open === undefined ? !w.state.sideOpen : !!open;
+  if (next === w.state.sideOpen) return;
+  w.state.sideOpen = next;
+  w.el.classList.toggle('side-open', next);
+  if (w.els.paramsBtn) w.els.paramsBtn.classList.toggle('active', next);
+  try { localStorage.setItem(SIDE_KEY, next ? '1' : '0'); } catch (e) { /* 忽略 */ }
+  // 侧栏占宽变化后容器尺寸变了，ECharts 不会自己感知
+  if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 220);
+}
+
+/** 按 schema 字段描述创建一个输入控件（number / select / switch） */
+function paramControl(field) {
+  let input;
+  if (field.type === 'select') {
+    input = document.createElement('select');
+    (field.options || []).forEach((o) => {
+      const opt = document.createElement('option');
+      opt.value = String(o.value);
+      opt.textContent = o.label !== undefined ? String(o.label) : String(o.value);
+      input.appendChild(opt);
+    });
+  } else if (field.type === 'switch') {
+    input = document.createElement('input');
+    input.type = 'checkbox';
+  } else {
+    input = document.createElement('input');
+    input.type = 'number';
+    if (field.min !== undefined) input.min = field.min;
+    if (field.max !== undefined) input.max = field.max;
+    input.step = field.step !== undefined ? field.step : 'any';
+  }
+  input.className = 'param-input' + (field.type === 'switch' ? ' param-check' : '');
+  return input;
+}
+
+function makeParamField(w, field) {
+  const row = el('div', 'param-row');
+  const label = el('label', 'param-label', field.label || field.key);
+  if (field.help) label.title = field.help;
+  row.appendChild(label);
+  const line = el('div', 'param-line');
+  const input = paramControl(field);
+  line.appendChild(input);
+  if (field.unit) line.appendChild(el('span', 'param-unit', field.unit));
+  row.appendChild(line);
+  if (field.help) row.appendChild(el('div', 'param-help', field.help));
+  input.addEventListener('change', () => commitParam(w, field, input));
+  return { row, input, field };
+}
+
+/** 把内核当前值回填到控件；正在编辑（有焦点）的控件不抢 */
+function applyParamValue(entry, value) {
+  if (value === undefined || value === null) return;
+  const input = entry.input;
+  if (document.activeElement === input) return;
+  if (entry.field.type === 'switch') {
+    input.checked = !!value;
+  } else if (String(input.value) !== String(value)) {
+    input.value = String(value);
+  }
+}
+
+/** 与窗口数据同频刷新：schema 变了才重建控件，否则只回填值 */
+function syncParams(w, snap) {
+  const side = w.els.side;
+  if (!side) return;
+  const schema = Array.isArray(snap.param_schema) ? snap.param_schema : [];
+  const values = (snap.param_values && typeof snap.param_values === 'object')
+    ? snap.param_values : {};
+  const sig = schema.map((f) => f.key).join(',');
+  if (w._paramSig !== sig) {
+    w._paramSig = sig;
+    side.body.innerHTML = '';
+    w._paramEntries = [];
+    schema.forEach((f) => {
+      const entry = makeParamField(w, f);
+      w._paramEntries.push(entry);
+      side.body.appendChild(entry.row);
+    });
+    if (!schema.length) {
+      side.body.appendChild(el('div', 'param-help', '该模块暂无可调参数'));
+    }
+  }
+  (w._paramEntries || []).forEach((entry) => {
+    applyParamValue(entry, values[entry.field.key]);
+  });
+  if (side.hint) {
+    side.hint.textContent = schema.length
+      ? '修改后立即写入内核，桌面端同步刷新'
+      : '该模块暂无可调参数';
+  }
+}
+
+/** 提交一个参数：写内核 → 回读真实值（失败也回读，避免界面与内核不一致） */
+async function commitParam(w, field, input) {
+  let value;
+  if (field.type === 'switch') {
+    value = input.checked;
+  } else if (field.type === 'select') {
+    const hit = (field.options || [])
+      .find((o) => String(o.value) === String(input.value));
+    value = hit ? hit.value : input.value;
+  } else {
+    const raw = input.value.trim();
+    if (raw === '') { refreshWindow(w); return; }
+    value = Number(raw);
+    if (!isFinite(value)) {
+      toast((field.label || field.key) + ' 必须是数字');
+      refreshWindow(w);
+      return;
+    }
+  }
+  input.disabled = true;
+  try {
+    const d = await api(`/api/modules/${encodeURIComponent(w.key)}/params`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ params: { [field.key]: value } }),
+    });
+    toast(d.message || '参数已更新');
+  } catch (e) {
+    toast('参数未保存：' + e.message);
+  } finally {
+    input.disabled = false;
+    await refreshWindow(w);
+  }
 }
 
 async function sendCommand(w, action, params, btn) {

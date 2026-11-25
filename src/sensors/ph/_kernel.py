@@ -335,6 +335,35 @@ class PhKernel(MultiChannelKernel):
         }
 
 
+    # ---------------- 实验参数（网页侧边栏 / MCP） ----------------
+    def param_schema(self):
+        schema = super().param_schema()
+        schema.append({
+            'key': 'theoretical_slope_mv', 'label': '理论斜率',
+            'type': 'number', 'min': 30, 'max': 90, 'step': 0.01,
+            'unit': 'mV/pH',
+            'help': '单点校准时使用；理想能斯特斜率约 59.16 mV/pH'})
+        return schema
+
+    def param_values(self):
+        values = super().param_values()
+        ch = self.channels[0] if self.channels else None
+        values['theoretical_slope_mv'] = float(
+            getattr(ch, 'theoretical_slope_mv', self.theoretical_slope_mv))
+        return values
+
+    def apply_param(self, key, value, cid=None):
+        res = super().apply_param(key, value, cid)
+        if res is not None:
+            return res
+        if key == 'theoretical_slope_mv':
+            slope = float(value)
+            self.theoretical_slope_mv = slope
+            for ch in self.channels:
+                ch.theoretical_slope_mv = slope
+            return {'ok': True, 'message': f'理论斜率已设为 {slope:g} mV/pH'}
+        return None
+
     # ---------------- 命令 ----------------
     def sensor_actions(self):
         return ['get_calibration', 'set_calibration']

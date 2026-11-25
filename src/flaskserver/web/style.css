@@ -337,18 +337,123 @@ body {
 
 .window-control:hover { background: var(--taskbar-hover-bg); }
 .window-control.close:hover { background: var(--err-color); color: #fff; }
+/* 参数侧边栏开关键：展开时高亮，与窗口激活色区分开（不用背景填充） */
+.window-control.params.active { color: var(--accent-color); }
+.window-control.params.active:hover { background: color-mix(in srgb, var(--accent-color) 12%, transparent); }
 
 /* 最大化/还原按钮的 SVG 图标尺寸（行内切换后仍生效） */
 .window-control svg { width: 11px; height: 11px; display: block; margin: auto; }
 
-/* 窗口内容 */
+/* 窗口内容：主栏 + 实验参数侧边栏（横向） */
 .window-content {
   flex: 1;
+  display: flex;
+  flex-direction: row;
+  min-height: 0;
+  min-width: 0;
+}
+
+.win-main {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
   padding: 10px 12px 12px;
   gap: 8px;
+}
+
+/* ---------- 实验参数侧边栏（默认收起） ---------- */
+.win-side {
+  display: none;
+  flex-direction: column;
+  flex: 0 0 210px;
+  width: 210px;
+  min-height: 0;
+  border-left: 1px solid var(--window-border);
+  background: color-mix(in srgb, var(--text-color) 3%, transparent);
+  animation: sideIn 0.18s ease;
+}
+
+.window.side-open .win-side { display: flex; }
+.window.side-open { min-width: 480px; }
+
+@keyframes sideIn {
+  from { opacity: 0; transform: translateX(10px); }
+  to { opacity: 1; transform: none; }
+}
+
+.side-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 6px 6px 12px;
+}
+
+.side-title { font-size: 12px; font-weight: 600; color: var(--text-color); }
+
+.side-close {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.side-close:hover { background: var(--taskbar-hover-bg); color: var(--text-color); }
+
+.side-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.param-row { display: flex; flex-direction: column; gap: 3px; }
+
+.param-label { font-size: 11px; color: var(--text-secondary); }
+
+.param-line { display: flex; align-items: center; gap: 5px; }
+
+.param-unit { flex-shrink: 0; font-size: 11px; color: var(--text-secondary); }
+
+.param-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-color);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  outline: none;
+}
+
+.param-input:focus { border-color: var(--accent-color); }
+.param-input:disabled { opacity: 0.55; cursor: progress; }
+select.param-input { cursor: pointer; }
+.param-check { flex: 0 0 auto; width: 16px; height: 16px; padding: 0; accent-color: var(--accent-color); }
+
+.param-help { margin-top: 1px; font-size: 10px; line-height: 1.45; color: var(--muted); }
+
+.side-hint {
+  flex-shrink: 0;
+  padding: 6px 12px 10px;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--muted);
+  border-top: 1px solid color-mix(in srgb, var(--text-color) 8%, transparent);
 }
 
 .win-stats {
@@ -1026,4 +1131,7 @@ body {
   #health-text, #auth-text { display: none; }
   .win-stats { grid-template-columns: repeat(2, 1fr); }
   #panel { left: 8px; right: 8px; width: auto; }
+  /* 窄屏：侧栏收窄，避免把图表挤没（手机上默认也是收起的） */
+  .window.side-open { min-width: 0; }
+  .win-side { flex: 0 0 168px; width: 168px; }
 }

@@ -499,6 +499,48 @@ class CurrentKernel(MultiChannelKernel):
                 'message': f'AC RMS 窗口已设为 {self.ac_rms_window} 点',
                 'window': self.ac_rms_window}
 
+    # ---------------- 实验参数（网页侧边栏 / MCP） ----------------
+    def param_schema(self):
+        schema = super().param_schema()
+        schema.extend([
+            {'key': 'mode', 'label': '测量类型', 'type': 'select',
+             'options': [{'value': 'DC', 'label': 'DC 直流'},
+                         {'value': 'AC', 'label': 'AC 有效值'}],
+             'help': 'AC 模式按 RMS 窗口计算有效值'},
+            {'key': 'unit', 'label': '显示单位', 'type': 'select',
+             'options': [{'value': 'A', 'label': '安培 (A)'},
+                         {'value': 'mA', 'label': '毫安 (mA)'}],
+             'help': '只影响显示换算，不改变采样数据'},
+            {'key': 'rms_window', 'label': 'AC RMS 窗口', 'type': 'number',
+             'integer': True, 'min': 5, 'max': 500, 'step': 5, 'unit': '点',
+             'help': '仅 AC 模式使用，越大越平滑'},
+        ])
+        return schema
+
+    def param_values(self):
+        values = super().param_values()
+        values.update({'mode': self.current_mode,
+                       'unit': self.current_unit,
+                       'rms_window': int(self.ac_rms_window)})
+        return values
+
+    def apply_param(self, key, value, cid=None):
+        res = super().apply_param(key, value, cid)
+        if res is not None:
+            return res
+        if key == 'mode':
+            self.current_mode = str(value).strip().upper()
+            return {'ok': True,
+                    'message': f'测量类型已切换为 {self.current_mode}'}
+        if key == 'unit':
+            self.current_unit = value
+            return {'ok': True, 'message': f'显示单位已切换为 {value}'}
+        if key == 'rms_window':
+            self.ac_rms_window = max(5, min(500, int(value)))
+            return {'ok': True,
+                    'message': f'AC RMS 窗口已设为 {self.ac_rms_window} 点'}
+        return None
+
     def sensor_actions(self):
         return ['zero_cal', 'set_mode', 'set_unit', 'set_rms_window']
 

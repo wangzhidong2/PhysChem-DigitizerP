@@ -604,6 +604,22 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
                 live['voltage_label'].setText(f"--.- {self.current_unit}")
         self._refresh_summary_text()
 
+    def _sync_module_settings(self):
+        """把内核模块级设置（显示单位）同步回界面控件。
+
+        网页侧边栏 / CLI 改单位后由 ChannelPanelMixin._on_params_changed 调用，
+        否则 self.current_unit 与下拉框会停在旧值。
+        """
+        self.current_unit = self.kernel.current_unit
+        combo = getattr(self, 'unit_combo', None)
+        if combo is not None:
+            idx = {'kV': 0, 'V': 1, 'mV': 2}.get(self.current_unit, 1)
+            combo.blockSignals(True)
+            combo.setCurrentIndex(idx)
+            combo.blockSignals(False)
+        self.update_stats()
+        self.update_tare_status_label()
+
     def update_tare_status_label(self):
         """刷新去皮状态标签：多路时逐路显示零点（各路独立）。"""
         actives = [ch for ch in self.channels if ch.tare_active]

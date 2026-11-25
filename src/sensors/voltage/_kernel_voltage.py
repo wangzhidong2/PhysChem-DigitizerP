@@ -384,6 +384,33 @@ class VoltageKernel(MultiChannelKernel):
         return snap
 
 
+    # ---------------- 实验参数（网页侧边栏 / MCP） ----------------
+    def param_schema(self):
+        schema = super().param_schema()
+        schema.append({
+            'key': 'unit', 'label': '显示单位', 'type': 'select',
+            'options': [{'value': 'kV', 'label': '千伏 (kV)'},
+                        {'value': 'V', 'label': '伏特 (V)'},
+                        {'value': 'mV', 'label': '毫伏 (mV)'}],
+            'help': '只影响显示换算，不改变采样数据'})
+        return schema
+
+    def param_values(self):
+        values = super().param_values()
+        values['unit'] = self.current_unit
+        return values
+
+    def apply_param(self, key, value, cid=None):
+        res = super().apply_param(key, value, cid)
+        if res is not None:
+            return res
+        if key == 'unit':
+            if value not in UNIT_FACTORS:
+                return {'ok': False, 'message': '显示单位只能是 kV / V / mV'}
+            self.current_unit = value
+            return {'ok': True, 'message': f'显示单位已切换为 {value}'}
+        return None
+
     # ---------------- 命令 ----------------
     def sensor_actions(self):
         return ['tare']

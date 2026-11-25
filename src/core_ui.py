@@ -50,7 +50,7 @@ from qfluentwidgets.components.dialog_box import ColorDialog
 
 from core import (
     SERIAL_AVAILABLE, get_logger, list_serial_ports, serial_unavailable_hint, clear_sensor_config,
-    set_config_persistence, CHANNEL_COLORS,
+    set_config_persistence, CHANNEL_COLORS, EVENT_PARAMS_CHANGED,
     setup_logging as _kernel_setup_logging,
     set_log_enabled as _kernel_set_log_enabled,
     set_log_level as _kernel_set_log_level,
@@ -6222,11 +6222,41 @@ class ChannelPanelMixin:
             self.start_collection()
 
     def _drain_kernel_events(self):
-        """GUI 线程消费内核事件（由 View 的 QTimer 调用）。"""
+        """GUI 线程消费内核事件（由 View 的 QTimer 调用）。
+
+        实验参数变更（EVENT_PARAMS_CHANGED）走统一入口 _on_params_changed：
+        六个 View 的 _handle_kernel_event 各写一份互不相通，只有这里是
+        所有模块共用的汇聚点，因此在这里拦截。
+        """
         for event in self._events.drain(200):
             if event is None:
                 return
+            if event.kind == EVENT_PARAMS_CHANGED:
+                self._on_params_changed(event.channel_id, event.data or {})
+                continue
             self._handle_kernel_event(event)
+
+    def _on_params_changed(self, cid, data):
+        """内核实验参数被网页 / CLI / MCP 改动后的回填。
+
+        默认动作：模块级设置回填 + 通道卡重建 + 重绘图表。
+        View 只要定义了 _sync_module_settings（force / current / velocity 已有，
+        voltage 也补了）就会被自动调用；模块级控件只存在于具体模块页，
+        公共层无法知道它们叫什么，故用这种鸭子类型约定。
+        """
+        syncer = getattr(self, '_sync_module_settings', None)
+        if callable(syncer):
+            try:
+                syncer()
+            except Exception as e:
+                log.warning('同步模块级设置失败: %s', e)
+        try:
+            sync_kernel_channels(self)
+        except Exception as e:
+            log.warning('参数变更后重建通道卡失败: %s', e)
+        updater = getattr(self, 'update_chart', None)
+        if callable(updater):
+            updater()
 
     # ---------------- 页面骨架（操作按钮 / 全屏浮层 / 定时器） ----------------
     def _build_conn_card(self, layout, add_channel_tooltip):

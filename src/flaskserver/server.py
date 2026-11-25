@@ -387,39 +387,56 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
         status = 200 if res.get('ok') else 400
         return jsonify(dict(res, ok=res.get('ok', False))), status
 
+    @app.route('/api/modules/<key>/params')
+    def module_params(key):
+        """当前可调实验参数的 schema 与取值（网页侧边栏首次渲染用）。
+
+        schema 由各传感器内核自己声明（core.SensorKernel.param_schema），
+        本层只做转发，不认识任何具体参数。
+        """
+        r = _check_token(write=False)
+        if r is not None:
+            return r
+        if key not in service.keys():
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        snap = service.snapshot(key)
+        if snap is None:
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        return jsonify({'ok': True, 'key': key,
+                        'schema': snap.get('param_schema') or [],
+                        'values': snap.get('param_values') or {}})
+
     @app.route('/api/modules/<key>/params', methods=['POST'])
     def params(key):
+        """写入实验参数。
+
+        只接受内核 param_schema() 声明过的键：越权项（校准系数、私有属性）
+        在内核的 set_params 里被拒，本层不必也不应该自己维护白名单。
+        兼容三种请求体：
+            {"params": {"unit": "mV"}}
+            {"channel_id": 1, "params": {...}}
+            {"unit": "mV"}                      ← 摊平写法
+        """
         r = _check_token(write=True)
         if r is not None:
             return r
         if key not in service.keys():
             return _error(404, 'module_not_found', '模块不存在: %s' % key)
         body = _json_body()
-        new_params = body.get('params')
-        if not isinstance(new_params, dict) or not new_params:
+        values = body.get('params')
+        cid = body.get('channel_id', body.get('cid'))
+        if not isinstance(values, dict) or not values:
+            values = {k: v for k, v in body.items()
+                      if k not in ('params', 'channel_id', 'cid')}
+        if not values:
             return _error(400, 'bad_request', 'params 必须是非空对象')
-        # 第一版只开放安全项：采样间隔（ms）与显示单位；校准系数不开放
-        allowed = {}
-        for k, v in new_params.items():
-            if k in ('sample_interval_ms', 'unit'):
-                allowed[k] = v
-        if not allowed:
-            return _error(400, 'forbidden_param',
-                          '仅允许修改 sample_interval_ms / unit')
-        results = []
-        ok_all = True
-        for k, v in allowed.items():
-            if k == 'sample_interval_ms':
-                res = service.submit_command(
-                    key, 'set_sample_interval', {'ms': v},
-                    timeout=_READ_TIMEOUT_S)
-            else:  # unit
-                res = service.submit_command(key, 'set_unit', {'unit': v},
-                                             timeout=_READ_TIMEOUT_S)
-            results.append(res)
-            if not res.get('ok'):
-                ok_all = False
-        return jsonify({'ok': ok_all, 'results': results})
+        res = service.submit_command(
+            key, 'set_params', {'params': values, 'channel_id': cid},
+            timeout=_READ_TIMEOUT_S)
+        if res.get('error') == 'timeout':
+            return _error(504, 'timeout', res.get('message', 'GUI 未响应'))
+        status = 200 if res.get('ok') else 400
+        return jsonify(dict(res, ok=res.get('ok', False))), status
 
     @app.route('/api/token/regenerate', methods=['POST'])
     def regenerate():

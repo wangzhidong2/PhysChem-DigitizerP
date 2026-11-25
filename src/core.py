@@ -528,6 +528,8 @@ EVENT_SAMPLE_RECORDED = 'sample_recorded'
 EVENT_CHANNEL_STATE = 'channel_state'
 EVENT_COLLECTION_CHANGED = 'collection_changed'
 EVENT_CHANNELS_CHANGED = 'channels_changed'
+#: 模块级实验参数被改动（网页侧边栏 / MCP）；View 据此回填自己的控件副本
+EVENT_PARAMS_CHANGED = 'params_changed'
 EVENT_ERROR = 'error'
 
 
@@ -880,6 +882,54 @@ def stop_transport(transport, timeout=2000, name="通信线程"):
             _retired_transports.append(transport)
 
 
+def coerce_param_value(field, raw):
+    """按 schema 字段描述校验并转换一个实验参数值。
+
+    这是网页侧边栏 / MCP / CLI 写入参数的唯一校验入口：范围、类型、
+    可选项全部以内核自己声明的 schema 为准，越界值在这里就被拦下，
+    不会进到内核属性里。
+
+    Args:
+        field: param_schema() 里的一项（含 key/type/min/max/step/options）
+        raw: 前端送来的原始值（JSON 标量）
+
+    Returns:
+        转换后的 Python 值
+
+    Raises:
+        ValueError: 值不合法；消息可直接回给前端显示
+    """
+    label = field.get('label') or field.get('key') or '参数'
+    ftype = field.get('type', 'number')
+
+    if ftype == 'number':
+        if raw is None or isinstance(raw, bool):
+            raise ValueError(f'{label} 必须是数字')
+        try:
+            num = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f'{label} 必须是数字')
+        if num != num or num in (float('inf'), float('-inf')):
+            raise ValueError(f'{label} 必须是有限数字')
+        lo, hi = field.get('min'), field.get('max')
+        if lo is not None and num < lo:
+            raise ValueError(f'{label} 不能小于 {lo}')
+        if hi is not None and num > hi:
+            raise ValueError(f'{label} 不能大于 {hi}')
+        return int(round(num)) if field.get('integer') else num
+
+    if ftype == 'select':
+        for opt in field.get('options') or []:
+            if str(opt.get('value')) == str(raw):
+                return opt.get('value')
+        raise ValueError(f'{label} 的取值不在可选范围内')
+
+    if ftype == 'switch':
+        return bool(raw)
+
+    return '' if raw is None else str(raw)
+
+
 class SensorKernel:
     """多路传感器内核基类。
 
@@ -1039,6 +1089,103 @@ class SensorKernel:
         """
         self.save_config()
         self._publish(EVENT_CHANNELS_CHANGED, cid)
+
+    # ---------------- 实验参数（网页侧边栏 / MCP 共用） ----------------
+    def param_schema(self):
+        """可调实验参数描述，供网页侧边栏生成控件。
+
+        每项字段：
+            key     参数键（写入 set_params 时用）
+            label   中文标签
+            type    number | select | switch
+            scope   目前恒为 module（模块级；每路差异走通道行）
+            unit/min/max/step/integer   数值字段用
+            options select 的可选项 [{value, label}]
+            help    一句话说明
+
+        基类只提供「采样间隔（全部通道）」这类与物理无关的通用项；
+        各传感器内核覆盖本方法追加自己的参数，并先调用 super()。
+        未在这里声明的键一律不接受写入（校准系数等敏感项因此默认关闭）。
+        """
+        return [{
+            'key': 'sample_interval_ms', 'label': '采样间隔',
+            'type': 'number', 'unit': 'ms', 'integer': True,
+            'min': 10, 'max': 5000, 'step': 10,
+            'help': '应用到全部通道；单路微调见上方通道行',
+        }]
+
+    def param_values(self):
+        """当前实验参数值（与 param_schema 的 key 对应）。"""
+        ch = self.channels[0] if self.channels else None
+        return {'sample_interval_ms': int(
+            getattr(ch, 'sample_interval_ms', self.sample_interval_ms) or 100)}
+
+    def apply_param(self, key, value, cid=None):
+        """应用一个已校验的模块级参数。
+
+        子类覆盖时先调用 super()，不认识再返回 None。
+
+        Returns:
+            dict（必须含 ok）/ None（本模块不认识该参数）
+        """
+        if key == 'sample_interval_ms':
+            ms = max(10, int(value))
+            targets = ([self.get_channel(cid)] if cid is not None
+                       else list(self.channels))
+            changed = 0
+            for ch in targets:
+                if ch is not None:
+                    ch.sample_interval_ms = ms
+                    changed += 1
+            if not changed:
+                return {'ok': False, 'message': '通道不存在'}
+            return {'ok': True, 'message': f'采样间隔已设为 {ms}ms'}
+        return None
+
+    def set_params(self, params, cid=None):
+        """按 param_schema() 白名单批量应用实验参数。
+
+        网页侧边栏、MCP、CLI 都走这一条写入通道：只有 schema 声明过的键
+        会被接受，其余（含校准系数、私有属性）一律拒绝，避免任意属性被越权改写。
+
+        Returns:
+            {'ok', 'applied', 'rejected', 'message'}
+        """
+        if not isinstance(params, dict) or not params:
+            return {'ok': False, 'error': 'bad_request',
+                    'message': 'params 必须是非空对象'}
+        by_key = {f.get('key'): f for f in (self.param_schema() or [])}
+        applied, rejected, messages = {}, {}, []
+        for key, raw in params.items():
+            field = by_key.get(key)
+            if field is None:
+                rejected[key] = '该模块不支持此参数'
+                continue
+            try:
+                value = coerce_param_value(field, raw)
+            except ValueError as e:
+                rejected[key] = str(e)
+                continue
+            try:
+                res = self.apply_param(key, value, cid)
+            except Exception as e:
+                log.warning('应用参数失败 %s/%s: %s', self.key, key, e)
+                res = {'ok': False, 'message': str(e)}
+            if res is None:
+                rejected[key] = '该模块不支持此参数'
+            elif not res.get('ok'):
+                rejected[key] = res.get('message') or '设置失败'
+            else:
+                applied[key] = value
+                if res.get('message'):
+                    messages.append(res['message'])
+        if applied:
+            self.save_config()
+            self._publish(EVENT_PARAMS_CHANGED, cid, {'applied': applied})
+        messages.extend(f'{k}: {v}' for k, v in rejected.items())
+        return {'ok': bool(applied) and not rejected,
+                'applied': applied, 'rejected': rejected,
+                'message': '；'.join(messages) or '参数未变化'}
 
     def remove_channel(self, cid):
         ch = self.get_channel(cid)
@@ -1435,6 +1582,14 @@ class SensorKernel:
             if action == 'export_csv':
                 path = self.export_csv(params.get('path'))
                 return {'ok': True, 'message': path, 'path': path}
+            if action == 'set_params':
+                cid = params.get('channel_id', params.get('cid'))
+                values = params.get('params')
+                if not isinstance(values, dict):
+                    # 兼容直接摊平传参：{action:'set_params', unit:'mV'}
+                    values = {k: v for k, v in params.items()
+                              if k not in ('action', 'channel_id', 'cid')}
+                return self.set_params(values, cid=cid)
             res = self.sensor_command(action, params)
             if res is not None:
                 return res
@@ -1778,6 +1933,9 @@ class KernelRegistry:
             snap = self.snapshot(key)
             if snap is not None:
                 snap.pop('points', None)
+                # 概览轮询只要状态，参数 schema/值为单窗口详情，剥掉省流量
+                snap.pop('param_schema', None)
+                snap.pop('param_values', None)
                 out.append(snap)
         return out
 
@@ -1794,6 +1952,15 @@ class KernelRegistry:
         snap.setdefault('name', self._names.get(key, key))
         snap['actions'] = self.actions(key)
         snap['connection'] = self.connection_info(key)
+        # 实验参数：schema 与当前值一并带上，网页窗口轮询即可自动对齐，
+        # 不必再单独请求一次（模块列表会剥掉这两项，见 modules()）。
+        for meth, empty in (('param_schema', []), ('param_values', {})):
+            fn = getattr(kernel, meth, None)
+            try:
+                snap[meth] = fn() if callable(fn) else empty
+            except Exception as e:
+                log.warning('读取 %s/%s 失败: %s', key, meth, e)
+                snap[meth] = empty
         return snap
 
     def series(self, key, limit=2000):
