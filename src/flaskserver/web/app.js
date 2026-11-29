@@ -507,46 +507,159 @@ const RAIL_ICONS = {
     + '</svg>'),
 };
 
-/* 卡片展开状态按模块记忆，刷新/重开窗口后保持 */
-function loadCardState(key) {
-  const defaults = { ops: true, channels: true, params: false };
+/* 活动栏状态（展开与否 + 当前视图）按模块记忆，见 loadRailState/saveRailState */
+
+/* ---------- 参数栏宽度：拖拽分隔线 ----------
+   宽度按模块分别记在 localStorage（pcd.split.<key>），下次打开沿用。
+   拖动时直接改 sidebar 的 flex-basis，图表由 flex:1 自动让出/收回空间；
+   松手后调一次 chart.resize()，ECharts 需要显式重算画布尺寸。 */
+const SPLIT_KEY_PREFIX = 'pcd.split.';
+const SPLIT_MIN = 200;      // 参数栏最小宽度
+const SPLIT_MAX = 720;      // 参数栏最大宽度
+const SPLIT_DEFAULT = 300;
+
+function loadSplitWidth(key) {
   try {
-    const raw = localStorage.getItem('pcd.cards.' + key);
-    if (!raw) return defaults;
-    const saved = JSON.parse(raw) || {};
-    return {
-      ops: saved.ops !== false,
-      channels: saved.channels !== false,
-      params: saved.params === true,
-    };
+    const v = parseInt(localStorage.getItem(SPLIT_KEY_PREFIX + key) || '', 10);
+    if (isFinite(v) && v >= SPLIT_MIN && v <= SPLIT_MAX) return v;
+  } catch (e) { /* 忽略 */ }
+  return SPLIT_DEFAULT;
+}
+
+function saveSplitWidth(key, width) {
+  try {
+    localStorage.setItem(SPLIT_KEY_PREFIX + key, String(Math.round(width)));
+  } catch (e) { /* 忽略 */ }
+}
+
+/** 给窗口装上可拖拽的分隔线，并恢复上次宽度 */
+function initSplitter(w) {
+  const side = w.els && w.els.sidebar;
+  const bar = w.els && w.els.splitter;
+  if (!side || !bar) return;
+
+  const applyWidth = (px) => {
+    const max = Math.min(w.el.clientWidth * 0.6, SPLIT_MAX);
+    const v = Math.max(SPLIT_MIN, Math.min(px, Math.max(SPLIT_MIN, max)));
+    side.style.flexBasis = v + 'px';
+    side.style.width = v + 'px';
+    return v;
+  };
+
+  applyWidth(loadSplitWidth(w.key));
+
+  let dragging = false;
+  let startX = 0;
+  let startW = 0;
+
+  const onMove = (e) => {
+    if (!dragging) return;
+    e.preventDefault();
+    const x = e.touches ? e.touches[0].clientX : e.clientX;
+    applyWidth(startW + (x - startX));
+  };
+
+  const onUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    bar.classList.remove('dragging');
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    document.removeEventListener('touchmove', onMove);
+    document.removeEventListener('touchend', onUp);
+    // 记住本次宽度
+    saveSplitWidth(w.key, parseInt(side.style.flexBasis, 10) || SPLIT_DEFAULT);
+    if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 40);
+  };
+
+  const onDown = (e) => {
+    dragging = true;
+    bar.classList.add('dragging');
+    startX = e.touches ? e.touches[0].clientX : e.clientX;
+    startW = side.getBoundingClientRect().width;
+    document.addEventListener('pointermove', onMove, { passive: false });
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onUp);
+    e.preventDefault();
+  };
+
+  bar.addEventListener('pointerdown', onDown);
+  bar.addEventListener('touchstart', onDown, { passive: false });
+  // 双击分隔线：恢复默认宽度
+  bar.addEventListener('dblclick', () => {
+    applyWidth(SPLIT_DEFAULT);
+    saveSplitWidth(w.key, SPLIT_DEFAULT);
+    if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 40);
+  });
+}
+
+/* ---------- 活动栏 + 参数栏（VSCode 语义） ----------
+   - 图标栏常驻，三个图标对应三张卡（操作 / 通道 / 参数）
+   - 点某个图标：参数栏展开并只显示那张卡（切视图）
+   - 再点当前图标：整个参数栏折叠，只剩图标栏（图表占满）
+   - 参数栏折叠状态按模块记在 localStorage（pcd.rail.<key>）
+   与旧行为的区别：以前三张卡可同时展开、各自折叠；现在同一时刻只显示一张，
+   因为参数栏宽度有限（默认 300px），三张卡竖排会互相挤压。 */
+const RAIL_KEY_PREFIX = 'pcd.rail.';
+
+function loadRailState(key) {
+  try {
+    const raw = localStorage.getItem(RAIL_KEY_PREFIX + key);
+    if (raw === null) return { open: true, view: 'ops' };   // 默认展开「操作」
+    const d = JSON.parse(raw);
+    const view = ['ops', 'channels', 'params'].includes(d.view) ? d.view : 'ops';
+    return { open: d.open !== false, view };
   } catch (e) {
-    return defaults;
+    return { open: true, view: 'ops' };
   }
 }
 
-function saveCardState(w) {
+function saveRailState(w) {
   try {
-    localStorage.setItem('pcd.cards.' + w.key, JSON.stringify(w.cards));
-  } catch (e) {
-    /* 隐私模式或存储已满时忽略 */
-  }
+    localStorage.setItem(RAIL_KEY_PREFIX + w.key,
+      JSON.stringify({ open: w.rail.open, view: w.rail.view }));
+  } catch (e) { /* 忽略 */ }
 }
 
-/* 活动栏入口 → 卡片开合；卡片收起后从主区移除，入口图标常驻 */
-function setCardOpen(w, name, open) {
-  const card = w.els.cards && w.els.cards[name];
-  if (!card) return;
-  w.cards[name] = !!open;
-  card.el.classList.toggle('collapsed', !w.cards[name]);
-  const btn = w.els.rail && w.els.rail[name];
-  if (btn) btn.classList.toggle('active', w.cards[name]);
-  saveCardState(w);
+/** 应用「参数栏展开状态 + 当前视图」到 DOM */
+function applyRailState(w) {
+  const side = w.els.sidebar;
+  const splitter = w.els.splitter;
+  if (!side) return;
+  side.classList.toggle('collapsed', !w.rail.open);
+  if (splitter) splitter.classList.toggle('collapsed', !w.rail.open);
+  // 只显示当前视图对应的卡
+  ['ops', 'channels', 'params'].forEach((name) => {
+    const card = w.els.cards && w.els.cards[name];
+    if (!card) return;
+    const show = w.rail.open && w.rail.view === name;
+    card.el.classList.toggle('collapsed', !show);
+    const btn = w.els.rail && w.els.rail[name];
+    if (btn) {
+      btn.classList.toggle('active', w.rail.open && w.rail.view === name);
+    }
+  });
   if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 220);
 }
 
-function toggleCard(w, name) {
-  setCardOpen(w, name, !w.cards[name]);
-  if (name === 'params' && w.cards.params) loadSettings(w, w.currentCid);
+/** 参数视图当前是否可见（参数栏展开 + 当前视图是「参数设置」） */
+function isParamViewOpen(w) {
+  return !!(w.rail && w.rail.open && w.rail.view === 'params');
+}
+
+/** 点图标：切到该视图；若已经是该视图且已展开，则折叠整栏（VSCode 行为） */
+function toggleRail(w, name) {
+  if (w.rail.open && w.rail.view === name) {
+    w.rail.open = false;                 // 再点当前图标 → 折叠
+  } else {
+    w.rail.open = true;                  // 展开并切到该视图
+    w.rail.view = name;
+  }
+  saveRailState(w);
+  applyRailState(w);
+  // 切到参数视图时按需拉取 schema
+  if (w.rail.open && w.rail.view === 'params') loadSettings(w, w.currentCid);
 }
 
 function createWindow(key) {
@@ -593,7 +706,7 @@ function createWindow(key) {
     btn.dataset.card = name;
     btn.title = label;
     btn.innerHTML = svg;
-    btn.addEventListener('click', () => toggleCard(w, name));
+    btn.addEventListener('click', () => toggleRail(w, name));
     rail.appendChild(btn);
     railBtns[name] = btn;
   });
@@ -607,9 +720,12 @@ function createWindow(key) {
     head.appendChild(el('span', 'card-title', titleText));
     const chev = el('button', 'card-collapse', '⌄');
     chev.type = 'button';
-    chev.title = '收起 / 展开';
+    chev.title = '收起（折叠整个参数栏）';
     head.appendChild(chev);
-    head.addEventListener('click', () => toggleCard(w, name));
+    // 点卡片标题 = 折叠整栏（与 VSCode 点侧栏标题的 ✕ 同理）
+    head.addEventListener('click', () => {
+      if (w.rail.open && w.rail.view === name) toggleRail(w, name);
+    });
     card.appendChild(head);
     const cardBody = el('div', 'card-body');
     card.appendChild(cardBody);
@@ -654,8 +770,16 @@ function createWindow(key) {
   const paramsStatus = el('div', 'param-status');
   paramsCard.body.appendChild(paramsStatus);
 
+  // ---- 左参数栏（三张卡竖向堆叠）+ 拖拽分隔线 + 右图表 ----
+  const sidebar = el('div', 'win-sidebar');
+  const splitter = el('div', 'win-splitter');
+  splitter.title = '拖动调整参数栏宽度';
+  const mainPane = el('div', 'win-main-pane');
   const chartEl = el('div', 'win-chart');
-  content.append(opsCard.el, channelsCard.el, paramsCard.el, chartEl);
+  mainPane.appendChild(chartEl);
+
+  sidebar.append(opsCard.el, channelsCard.el, paramsCard.el);
+  content.append(sidebar, splitter, mainPane);
   body.appendChild(content);
   node.appendChild(body);
   windowsEl.appendChild(node);
@@ -664,7 +788,8 @@ function createWindow(key) {
     key, el: node, chart: null, busy: false, busyCmd: false,
     settings: null, currentCid: null, settingsBusy: false,
     paramBusy: false, settingsAt: 0,
-    cards: loadCardState(key),
+    // 活动栏状态：{open: 参数栏是否展开, view: 当前显示哪张卡}
+    rail: loadRailState(key),
     state: { minimized: false, maximized: false },
     els: {
       title, state: title.querySelector('.win-state'), stats: statsMap, toolbar, chart: chartEl, params,
@@ -673,8 +798,12 @@ function createWindow(key) {
       paramsBody, paramsStatus,
       max: btnMax,
       channels: { box: channelsBox, list: channelList, add: addChannelBtn },
+      sidebar, splitter, mainPane,
     },
   };
+
+  // 参数栏宽度：拖拽分隔线调整，记进 localStorage 下次沿用
+  initSplitter(w);
 
   // 多通道交互
   addChannelBtn.addEventListener('click', () => addChannel(w, addChannelBtn));
@@ -684,11 +813,9 @@ function createWindow(key) {
   btnMax.addEventListener('click', () => toggleMaximize(w));
   btnClose.addEventListener('click', () => closeWindow(w));
   node.addEventListener('pointerdown', () => focusWindow(w), true);
-  // 恢复上次的卡片展开状态；参数卡若上次展开则立即读取
-  setCardOpen(w, 'ops', w.cards.ops);
-  setCardOpen(w, 'channels', w.cards.channels);
-  setCardOpen(w, 'params', w.cards.params);
-  if (w.cards.params) loadSettings(w, w.currentCid);
+  // 恢复上次的活动栏状态（展开与否 + 显示哪张卡）
+  applyRailState(w);
+  if (w.rail.open && w.rail.view === 'params') loadSettings(w, w.currentCid);
   makeDraggable(w, bar);
   return w;
 }
@@ -784,7 +911,7 @@ function makeDraggable(w, handle) {
 
 /* ---------- 参数卡：按内核 schema 动态渲染 ---------- */
 async function loadSettings(w, cid) {
-  if (!w.cards.params || w.settingsBusy) return;
+  if (!isParamViewOpen(w) || w.settingsBusy) return;
   w.settingsBusy = true;
   try {
     let url = `/api/modules/${encodeURIComponent(w.key)}/settings`;
@@ -819,7 +946,7 @@ async function loadSettings(w, cid) {
 
 /** 参数卡内有焦点时不重建表单，避免打断正在输入的值 */
 function paramsHasFocus(w) {
-  if (!w.cards.params) return false;
+  if (!isParamViewOpen(w)) return false;
   const a = document.activeElement;
   if (!a) return false;
   return w.els.cards.params.el.contains(a) &&
@@ -828,7 +955,7 @@ function paramsHasFocus(w) {
 
 /** 轮询/SSE 刷新时同步参数值：节流 2s，且不打断正在编辑的控件 */
 function maybeRefreshSettings(w) {
-  if (!w.cards.params || w.settingsBusy || w.paramBusy) return;
+  if (!isParamViewOpen(w) || w.settingsBusy || w.paramBusy) return;
   if (paramsHasFocus(w)) return;
   if (Date.now() - (w.settingsAt || 0) < 2000) return;
   loadSettings(w, w.currentCid);

@@ -341,17 +341,84 @@ body {
 /* 最大化/还原按钮的 SVG 图标尺寸（行内切换后仍生效） */
 .window-control svg { width: 11px; height: 11px; display: block; margin: auto; }
 
-/* 窗口内容 */
+/* 窗口内容：左参数栏 + 可拖分隔线 + 右图表（VSCode 式） */
 .window-content {
   flex: 1;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   min-height: 0;
+  min-width: 0;
   padding: 10px 12px 12px;
-  gap: 8px;
+  gap: 0;
 }
 
-/* 任务式窗口：左侧活动栏 + 右侧主区 */
+/* 左侧参数栏：同一时刻只显示一张卡，占满栏高并可滚动 */
+.win-sidebar {
+  flex: 0 0 300px;
+  width: 300px;
+  min-width: 200px;
+  max-width: 60%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 10px;
+}
+
+/* 左侧栏收起：整栏隐藏，图表占满（图标栏仍常驻） */
+.win-sidebar.collapsed { display: none; }
+
+/* 侧栏里当前显示的那张卡撑满可用高度 */
+.win-sidebar > .win-card:not(.collapsed) {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.win-sidebar > .win-card:not(.collapsed) > .card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 拖拽分隔线 */
+.win-splitter {
+  flex: 0 0 6px;
+  width: 6px;
+  cursor: col-resize;
+  border-radius: 3px;
+  background: transparent;
+  position: relative;
+  transition: background 0.15s;
+}
+
+.win-splitter::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--window-border);
+}
+
+.win-splitter:hover,
+.win-splitter.dragging { background: color-mix(in srgb, var(--accent-color) 22%, transparent); }
+
+.win-splitter.collapsed { display: none; }
+
+/* 右侧主区：只放图表，占满剩余空间 */
+.win-main-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 任务式窗口：左侧图标活动栏 + 右侧主区 */
 .window-body {
   flex: 1;
   display: flex;
@@ -630,8 +697,10 @@ body {
 }
 
 .win-chart {
-  flex: 1 0 200px;
+  flex: 1 1 auto;
   min-height: 200px;
+  min-width: 0;
+  height: 100%;
   background: var(--chart-bg);
   border: 1px solid var(--window-border);
   border-radius: 6px;
@@ -1301,4 +1370,20 @@ body {
   .param-select { max-width: 140px; }
   .win-chart { min-height: 180px; }
   #panel { left: 8px; right: 8px; width: auto; }
+}
+
+/* ---------- 更窄的窗口：参数栏与图表改成上下排，避免图表被挤没 ---------- */
+@media (max-width: 860px) {
+  .window-content { flex-direction: column; }
+  .win-sidebar {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: none;
+    max-height: 45%;
+    padding-right: 0;
+    padding-bottom: 8px;
+  }
+  /* 上下布局下竖直拖拽条没有意义，隐藏 */
+  .win-splitter { display: none; }
+  .win-main-pane { min-height: 160px; }
 }
