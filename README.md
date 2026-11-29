@@ -409,7 +409,7 @@ python ./src/main.py
 - 安装后重启程序即可恢复串口连接功能
 
 ### 6.7.AI 分析实验。
->后面我想搞MCP，让OpenCode，DSH等等agent调用，不过还有一段时间。对话式AI肯定不如Agent框架。
+> 想要让 Agent 自主完成采集与分析（而不只是对话式问答），见 6.11：本项目已提供 MCP 服务，Claude / Cursor / OpenCode / DSH 等客户端可直接接入。
 
 采集到数据后，点击图表卡右上角「**AI分析实验**」，可填写本次实验的**实验名称、实验目的、实验条件与备注（均为选填，留空直接开始）**——信息按模块记住，下次进入自动预填；确认后进入对话窗口：
 
@@ -546,6 +546,91 @@ claude mcp add physchem \
 
 > `local` 后端会在 MCP 进程内自己驱动内核，**会独占串口**，不要和桌面端同时连同一台设备。
 > 桌面端已经在采数时，一律用 `http`，让网页端和 Agent 共用桌面端那一份数据。
+
+#### 接上之后怎么用（典型流程）
+
+Agent 拿到 MCP 后，按下面的顺序调用即可跑完一次实验；把这句话发给它就行：
+
+> 「用 physchem 这个 MCP：先看有哪些模块，用**模拟器**接上 pH 传感器，开始采集，等到 20 个点，读一下当前值和统计，然后生成一份报告。」
+
+对应的工具链（都能在客户端里看到参数说明）：
+
+```
+list_modules            # 拿到模块 key，如 ph_sensor
+get_status              # 看连接状态 + 可用动作 actions[].params
+connect_device(mode="模拟器")          # 无硬件时用模拟器；有硬件用 mode="串口", port="COM3"
+set_parameter(sample_interval_ms=100)  # 可选：调快采样
+control_collect(action="start")        # 开始采集，回传 before/after 确认真的开始
+wait_for_data(min_points=20, timeout_s=30)  # 阻塞等待，别用 get_reading 反复轮询
+get_reading / summarize                # 当前读数（含波动率、是否稳定）/ 统计摘要
+control_collect(action="stop")         # 停止采集
+make_report(...)                       # 生成 Markdown + 自包含 HTML 报告
+```
+
+要点：
+
+- **以返回的 `state` 为准**：每个写工具都会回传操作后的真实状态，`effective`/`mismatch` 告诉你命令是否真的生效，不要只看"命令已下发"。
+- **等数据用 `wait_for_data`**：它会一直等到点数达标或读数稳定；`reason=stalled` 表示点数不再增长（可能是断电/拔线），不是"稳定"。
+- **读数稳定性看 `get_reading` 的 `stable`**：内部按最近窗口的相对标准差判断（默认阈值 2%）。
+- **原始数据用 `get_series`，全量数据用 `export_csv`**：`get_series` 默认只给 200 点且是等距降采样，不要用它拉全量。
+- **破坏性操作会标注**：`calibrate` / `send_command` 带 `destructiveHint`，客户端可能要求你确认；改校准会改变后续所有读数。
+
+#### 在 DSH（DeepSeek Harness）里接入
+
+DSH 通过**配置型 bundle** 挂 MCP 客户端，不写一行代码。两种传输都能用：
+
+**方式 A：stdio（推荐，和上面的 `mcpServers` 配置等价）**——建一个 bundle 目录，放两个文件：
+
+`package.json`：
+
+```json
+{
+  "name": "@local/physchem-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "files": ["cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
+```
+
+`cordis.patch.yml`：
+
+```yaml
+- insert:
+    - id: physchem-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: physchem
+        transport: stdio
+        command: C:/Users/me/AppData/Local/Programs/Python/Python312/python.exe
+        args:
+          - D:/PhysChem-DigitizerP/src/flaskserver/mcp_server.py
+        env:
+          PCD_BACKEND: http
+          PCD_API_BASE: http://127.0.0.1:8765
+        failOnStartupError: true
+```
+
+然后用 `plugin_manager` 安装该目录，或让 DSH 助手安装。装好后 Agent 会多出 `mcp__physchem__list_modules`、`mcp__physchem__get_status` 等工具，问一句「列一下传感器模块」能回 6 个即接通。
+
+**方式 B：streamable-http（多个 Agent 共享一个 MCP 进程）**——先把服务起成 HTTP 传输：
+
+```bash
+PCD_MCP_TRANSPORT=streamable-http PCD_MCP_PORT=8766 python src/flaskserver/mcp_server.py
+```
+
+再把 `cordis.patch.yml` 的 `config` 换成：
+
+```yaml
+      config:
+        serverName: physchem
+        transport: streamable-http
+        url: http://127.0.0.1:8766/mcp
+        failOnStartupError: true
+```
+
+> Windows 路径在 YAML 里直接用正斜杠（Python 完全接受，避免反斜杠转义问题）；`command` 写装了 `mcp>=2.3` 的 Python 绝对路径，避开 Microsoft Store 的假 `python`。连本机时 `env` 里不用写 `PCD_TOKEN`（回环免密钥）；指到另一台电脑时再补 `PCD_TOKEN: <局域网密钥>`。凭据建议用 DSH 的 Loader `!!js` 引用，别把密钥硬写进 bundle。
 
 完整的端点清单、curl 示例、工具说明见 [src/flaskserver/README.md](src/flaskserver/README.md)。
 

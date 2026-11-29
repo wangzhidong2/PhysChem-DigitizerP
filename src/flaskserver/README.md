@@ -73,6 +73,31 @@ pip install -U "mcp>=2.3"
 > 切换连接方式会**先断开旧传输再按新模式重连**：否则会出现「界面显示模拟器、
 > 通道仍在读串口」的错位，串口占用表也不会释放（别的客户端会一直看到 `port_in_use`）。
 
+### 模块参数卡（VSCode 式活动栏）
+
+每个模块窗口左侧是**常驻图标栏**（操作与状态 / 通道 / 参数设置），右侧是图表：
+
+- 点某个图标 → 展开参数栏并切到该视图（同一时刻只显示一张卡）；
+- **再点当前图标 → 整个参数栏折叠**，只剩图标栏，图表铺满窗口（与 VSCode 一致）；
+- 参数栏与图表之间有**可拖拽分隔线**：拖动改宽度，双击恢复默认 300px；
+- 展开状态、当前视图、栏宽都按模块记在 `localStorage`，重开窗口沿用；
+- 窗口窄于 860px 时自动改为上下排布（参数栏在上、图表在下），避免图表被挤没。
+
+参数卡按模块动态渲染：
+
+- **模块级**：显示单位、测量模式、AC RMS 窗口、采样窗口、校准砝码质量；
+- **通道级**：ACS712 量程/VCC/零点/分压比/ADC 位数，电压 ADC 位数/分压比/
+  放大倍数/HX711/ADS1115 参数，pH 校准点与理论斜率，力去皮零点/标定比例等。
+- 参数卡顶部「当前通道」下拉决定通道级参数作用于哪一路；模块级参数不随通道切换。
+- 数字框与下拉在 `change` 时立即保存；pH 校准点由「应用校准」按钮整组提交。
+- pH 校准点表格带列头与「载入默认」，最多 3 组；保存中整张参数表单临时锁定，
+  避免并发修改。
+- 三张卡片的展开状态按模块记在浏览器 `localStorage`，刷新或重开窗口后保持。
+- 参数 schema 与联动规则都在内核里（`parameter_schema()` /
+  `parameter_values()` / `set_parameter()`），Flask 只做协议翻译。写入后内核
+  `save_config()` 并发 `channels_changed`，桌面端与网页端通过同一套事件链路
+  双向刷新。
+
 ## 实时同步
 
 桌面 GUI、浏览器仪表盘、CLI/MCP 改的是**同一份内核状态**，通过
@@ -112,6 +137,8 @@ curl -N "http://127.0.0.1:8765/api/events?since=0"
 | POST | `/api/modules/<key>/collect` | `{"action":"start"\|"stop"\|"toggle"}` |
 | POST | `/api/modules/<key>/command` | `{"action":"tare",...}`；连接管理：`{"action":"set_connection","params":{"mode":"模拟器"\|"串口","port":"COM3","connect":true}}`、`{"action":"refresh_ports"}` |
 | POST | `/api/modules/<key>/params` | 写参数（白名单：采样间隔/单位） |
+| GET | `/api/modules/<key>/settings` | 模块参数卡：schema + 模块级/通道级当前值；`?channel_id=N` 指定通道 |
+| POST | `/api/modules/<key>/settings` | 写单个模块/通道参数，如 `{"key":"acs_range","value":"20A","channel_id":1}` |
 | GET | `/api/settings/web` | 网页设置：字体选项 + `lan_access` / `lan_available` / `lan_url` / `auth_enabled` |
 | POST | `/api/settings/web` | `{"font":"..."}` 改字体；`{"lan_access":true\|false}` 在线开关局域网（服务会重绑网卡） |
 | POST | `/api/token/regenerate` | 重生密钥 |

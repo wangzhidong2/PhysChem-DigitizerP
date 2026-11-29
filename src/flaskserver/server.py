@@ -509,6 +509,65 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
                 ok_all = False
         return jsonify({'ok': ok_all, 'results': results})
 
+    # --------------------------------------------------------
+    # 模块专属参数（网页参数卡）
+    #
+    # 参数 schema 与读写逻辑都在内核里；这里只做协议翻译：
+    # GET 返回 schema + 模块级/当前通道级值，POST 写单个参数。
+    # 内核写入后自行 save_config() 并发 channels_changed 事件，
+    # 因此桌面端与网页端会通过同一套 SSE/事件链路同步刷新。
+    # --------------------------------------------------------
+    @app.route('/api/modules/<key>/settings')
+    def module_settings(key):
+        r = _check_token(write=False)
+        if r is not None:
+            return r
+        if key not in service.keys():
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        raw = request.args.get('channel_id')
+        cid = None
+        if raw not in (None, ''):
+            try:
+                cid = int(raw)
+            except (TypeError, ValueError):
+                return _error(400, 'bad_request', 'channel_id 必须是整数')
+        data = service.settings(key, channel_id=cid)
+        if data is None:
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        payload = {'ok': True, 'key': key}
+        payload.update(data)
+        return jsonify(payload)
+
+    @app.route('/api/modules/<key>/settings', methods=['POST'])
+    def module_settings_set(key):
+        r = _check_token(write=True)
+        if r is not None:
+            return r
+        if key not in service.keys():
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        body = _json_body()
+        pkey = body.get('key')
+        if not isinstance(pkey, str) or not pkey.strip():
+            return _error(400, 'bad_request', '缺少参数 key')
+        if 'value' not in body:
+            return _error(400, 'bad_request', '缺少参数 value')
+        cid = body.get('channel_id')
+        if cid is not None:
+            try:
+                cid = int(cid)
+            except (TypeError, ValueError):
+                return _error(400, 'bad_request', 'channel_id 必须是整数')
+        res = service.set_parameter(key, pkey.strip(), body.get('value'), cid)
+        ok = bool(res.get('ok'))
+        if ok:
+            # 成功后附带最新值，前端无需再发一次 GET
+            latest = service.settings(key, channel_id=cid)
+            if latest is not None:
+                res = dict(res, **latest)
+        error = res.get('error') if isinstance(res, dict) else None
+        status = 200 if ok else (404 if error == 'channel_not_found' else 400)
+        return jsonify(dict(res, ok=ok)), status
+
     @app.route('/api/token/regenerate', methods=['POST'])
     def regenerate():
         r = _check_token(write=True)

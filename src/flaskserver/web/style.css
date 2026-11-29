@@ -341,14 +341,185 @@ body {
 /* 最大化/还原按钮的 SVG 图标尺寸（行内切换后仍生效） */
 .window-control svg { width: 11px; height: 11px; display: block; margin: auto; }
 
-/* 窗口内容 */
+/* 窗口内容：左参数栏 + 可拖分隔线 + 右图表（VSCode 式） */
 .window-content {
   flex: 1;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   min-height: 0;
+  min-width: 0;
   padding: 10px 12px 12px;
+  gap: 0;
+}
+
+/* 左侧参数栏：同一时刻只显示一张卡，占满栏高并可滚动 */
+.win-sidebar {
+  flex: 0 0 300px;
+  width: 300px;
+  min-width: 200px;
+  max-width: 60%;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 10px;
+}
+
+/* 左侧栏收起：整栏隐藏，图表占满（图标栏仍常驻） */
+.win-sidebar.collapsed { display: none; }
+
+/* 侧栏里当前显示的那张卡撑满可用高度 */
+.win-sidebar > .win-card:not(.collapsed) {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.win-sidebar > .win-card:not(.collapsed) > .card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 「通道与参数」卡内部分区：上半通道列表、下半参数表单 */
+.param-section { display: flex; flex-direction: column; gap: 6px; }
+
+.param-section + .param-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--window-border);
+}
+
+.param-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 0 2px;
+}
+
+/* 拖拽分隔线 */
+.win-splitter {
+  flex: 0 0 6px;
+  width: 6px;
+  cursor: col-resize;
+  border-radius: 3px;
+  background: transparent;
+  position: relative;
+  transition: background 0.15s;
+}
+
+.win-splitter::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--window-border);
+}
+
+.win-splitter:hover,
+.win-splitter.dragging { background: color-mix(in srgb, var(--accent-color) 22%, transparent); }
+
+.win-splitter.collapsed { display: none; }
+
+/* 右侧主区：只放图表，占满剩余空间 */
+.win-main-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 任务式窗口：左侧图标活动栏 + 右侧主区 */
+.window-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+
+.window-rail {
+  width: 44px;
+  flex: 0 0 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  border-right: 1px solid var(--window-border);
+  background: var(--window-titlebar-bg);
+}
+
+.rail-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+
+.rail-btn:hover { background: var(--hover-bg); color: var(--text-color); }
+.rail-btn.active {
+  color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+}
+.rail-btn svg { display: block; width: 17px; height: 17px; }
+
+.window-main {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* 可折叠卡片：收起后从主区移除，只留活动栏入口 */
+.win-card {
+  flex: 0 0 auto;
+  border: 1px solid var(--window-border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-color) 3%, transparent);
+  overflow: hidden;
+}
+
+.win-card.collapsed { display: none; }
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  background: color-mix(in srgb, var(--text-color) 5%, transparent);
+  cursor: pointer;
+  user-select: none;
+}
+
+.card-title { font-size: 12px; font-weight: 600; }
+
+.card-collapse {
+  margin-left: auto;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 9px;
 }
 
 .win-stats {
@@ -542,8 +713,10 @@ body {
 }
 
 .win-chart {
-  flex: 1;
-  min-height: 160px;
+  flex: 1 1 auto;
+  min-height: 200px;
+  min-width: 0;
+  height: 100%;
   background: var(--chart-bg);
   border: 1px solid var(--window-border);
   border-radius: 6px;
@@ -564,6 +737,143 @@ body {
   white-space: pre-wrap;
   word-break: break-all;
   user-select: text;
+}
+
+/* ---------- 参数卡表单 ---------- */
+.param-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.param-group-title {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.param-field { display: flex; flex-direction: column; gap: 2px; }
+
+.param-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.param-label {
+  min-width: 96px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.param-input {
+  padding: 4px 8px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-color);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  outline: none;
+}
+
+.param-input:focus { border-color: var(--accent-color); }
+.param-number { width: 112px; }
+.param-select { max-width: 190px; cursor: pointer; }
+.param-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent-color);
+  cursor: pointer;
+}
+.param-unit {
+  margin-left: -3px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.param-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  opacity: 0.9;
+}
+.param-status { min-height: 14px; font-size: 11px; color: var(--text-secondary); }
+.param-status.ok { color: var(--ok-color); }
+.param-status.err { color: var(--err-color); }
+
+.param-points-box { display: flex; flex-direction: column; gap: 6px; }
+.param-points { display: flex; flex-direction: column; gap: 5px; }
+.param-point-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.param-point { width: 100px; }
+
+.param-point-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.param-point-col { width: 100px; flex: 0 0 100px; }
+.param-point-col-op { width: auto; flex: 1; }
+
+/* 保存中锁定整张参数表单，避免并发修改 */
+.param-body.saving { opacity: 0.65; pointer-events: none; }
+
+.param-points-box .conn-mini,
+.param-points-box .conn-apply {
+  padding: 4px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.param-points-box .conn-mini {
+  color: var(--text-color);
+  background: color-mix(in srgb, var(--text-color) 7%, transparent);
+  border: 1px solid var(--input-border);
+}
+
+.param-points-box .conn-mini:hover {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+
+.param-points-box .conn-mini:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.param-points-box .conn-mini:disabled:hover {
+  border-color: var(--input-border);
+  color: var(--text-color);
+}
+
+.param-points-box .conn-apply {
+  color: #fff;
+  background: var(--accent-color);
+  border: none;
+}
+
+.param-points-box .conn-apply:hover { background: var(--accent-hover); }
+
+.param-points-box .conn-mini.danger {
+  color: #d83b3b;
+  border-color: color-mix(in srgb, #d83b3b 35%, var(--input-border));
+}
+
+.param-points-box .conn-mini.danger:hover {
+  color: #fff;
+  background: #d83b3b;
+  border-color: #d83b3b;
 }
 
 /* 窗口内容里的提示（图表库缺失等） */
@@ -1071,5 +1381,25 @@ body {
   #taskbar .start-text { display: none; }
   #health-text, #auth-text { display: none; }
   .win-stats { grid-template-columns: repeat(2, 1fr); }
+  .window-rail { width: 40px; flex-basis: 40px; }
+  .param-label { min-width: 84px; }
+  .param-select { max-width: 140px; }
+  .win-chart { min-height: 180px; }
   #panel { left: 8px; right: 8px; width: auto; }
+}
+
+/* ---------- 更窄的窗口：参数栏与图表改成上下排，避免图表被挤没 ---------- */
+@media (max-width: 860px) {
+  .window-content { flex-direction: column; }
+  .win-sidebar {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: none;
+    max-height: 45%;
+    padding-right: 0;
+    padding-bottom: 8px;
+  }
+  /* 上下布局下竖直拖拽条没有意义，隐藏 */
+  .win-splitter { display: none; }
+  .win-main-pane { min-height: 160px; }
 }

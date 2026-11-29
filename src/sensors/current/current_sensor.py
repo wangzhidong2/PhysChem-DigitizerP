@@ -721,6 +721,12 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
             sync_kernel_channels(self)
             if data.get('cleared'):
                 self._apply_cleared_ui()
+            # 网页端增删通道时刷新「当前连接」下拉；改通道参数时同步控件
+            combo = getattr(self, '_active_channel_combo', None)
+            if combo is None or combo.count() != len(self.channels):
+                self._refresh_active_channel_combo()
+            else:
+                self._sync_acs_controls(self._active_channel_obj())
             self._sync_module_settings()
             self.update_zero_status_label()
             self._refresh_live_values()

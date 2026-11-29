@@ -482,6 +482,186 @@ const RESTORE_ICON = ('<svg viewBox="0 0 11 11" fill="none" stroke="currentColor
   + '<rect x="0.5" y="2.5" width="8" height="8" stroke-width="1"/>'
   + '<path d="M2.5 2.5 V0.5 H10.5 V8.5 H8.5" stroke-width="1"/></svg>');
 
+/* 窗口左侧活动栏图标（线框风，随当前文字色） */
+const RAIL_ICONS = {
+  ops: ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+    + '<circle cx="12" cy="12" r="9"/><path d="M10 8.5 L16 12 L10 15.5 Z"/></svg>'),
+  channels: ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M4 7h10M4 12h16M4 17h7"/>'
+    + '<circle cx="18" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>'),
+  params: ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+    + '<circle cx="12" cy="12" r="3"/>'
+    + '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83'
+    + 'l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21'
+    + 'a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33'
+    + 'l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15'
+    + 'a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9'
+    + 'a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06'
+    + 'A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09'
+    + 'a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06'
+    + 'a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9'
+    + 'a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'
+    + '</svg>'),
+};
+
+/* 活动栏状态（展开与否 + 当前视图）按模块记忆，见 loadRailState/saveRailState */
+
+/* ---------- 参数栏宽度：拖拽分隔线 ----------
+   宽度按模块分别记在 localStorage（pcd.split.<key>），下次打开沿用。
+   拖动时直接改 sidebar 的 flex-basis，图表由 flex:1 自动让出/收回空间；
+   松手后调一次 chart.resize()，ECharts 需要显式重算画布尺寸。 */
+const SPLIT_KEY_PREFIX = 'pcd.split.';
+const SPLIT_MIN = 200;      // 参数栏最小宽度
+const SPLIT_MAX = 720;      // 参数栏最大宽度
+const SPLIT_DEFAULT = 300;
+
+function loadSplitWidth(key) {
+  try {
+    const v = parseInt(localStorage.getItem(SPLIT_KEY_PREFIX + key) || '', 10);
+    if (isFinite(v) && v >= SPLIT_MIN && v <= SPLIT_MAX) return v;
+  } catch (e) { /* 忽略 */ }
+  return SPLIT_DEFAULT;
+}
+
+function saveSplitWidth(key, width) {
+  try {
+    localStorage.setItem(SPLIT_KEY_PREFIX + key, String(Math.round(width)));
+  } catch (e) { /* 忽略 */ }
+}
+
+/** 给窗口装上可拖拽的分隔线，并恢复上次宽度 */
+function initSplitter(w) {
+  const side = w.els && w.els.sidebar;
+  const bar = w.els && w.els.splitter;
+  if (!side || !bar) return;
+
+  const applyWidth = (px) => {
+    const max = Math.min(w.el.clientWidth * 0.6, SPLIT_MAX);
+    const v = Math.max(SPLIT_MIN, Math.min(px, Math.max(SPLIT_MIN, max)));
+    side.style.flexBasis = v + 'px';
+    side.style.width = v + 'px';
+    return v;
+  };
+
+  applyWidth(loadSplitWidth(w.key));
+
+  let dragging = false;
+  let startX = 0;
+  let startW = 0;
+
+  const onMove = (e) => {
+    if (!dragging) return;
+    e.preventDefault();
+    const x = e.touches ? e.touches[0].clientX : e.clientX;
+    applyWidth(startW + (x - startX));
+  };
+
+  const onUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    bar.classList.remove('dragging');
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    document.removeEventListener('touchmove', onMove);
+    document.removeEventListener('touchend', onUp);
+    // 记住本次宽度
+    saveSplitWidth(w.key, parseInt(side.style.flexBasis, 10) || SPLIT_DEFAULT);
+    if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 40);
+  };
+
+  const onDown = (e) => {
+    dragging = true;
+    bar.classList.add('dragging');
+    startX = e.touches ? e.touches[0].clientX : e.clientX;
+    startW = side.getBoundingClientRect().width;
+    document.addEventListener('pointermove', onMove, { passive: false });
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onUp);
+    e.preventDefault();
+  };
+
+  bar.addEventListener('pointerdown', onDown);
+  bar.addEventListener('touchstart', onDown, { passive: false });
+  // 双击分隔线：恢复默认宽度
+  bar.addEventListener('dblclick', () => {
+    applyWidth(SPLIT_DEFAULT);
+    saveSplitWidth(w.key, SPLIT_DEFAULT);
+    if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 40);
+  });
+}
+
+/* ---------- 活动栏 + 参数栏（VSCode 语义） ----------
+   - 图标栏常驻，三个图标对应三张卡（操作 / 通道 / 参数）
+   - 点某个图标：参数栏展开并只显示那张卡（切视图）
+   - 再点当前图标：整个参数栏折叠，只剩图标栏（图表占满）
+   - 参数栏折叠状态按模块记在 localStorage（pcd.rail.<key>）
+   与旧行为的区别：以前三张卡可同时展开、各自折叠；现在同一时刻只显示一张，
+   因为参数栏宽度有限（默认 300px），三张卡竖排会互相挤压。 */
+const RAIL_KEY_PREFIX = 'pcd.rail.';
+
+function loadRailState(key) {
+  try {
+    const raw = localStorage.getItem(RAIL_KEY_PREFIX + key);
+    if (raw === null) return { open: true, view: 'ops' };   // 默认展开「操作」
+    const d = JSON.parse(raw);
+    const view = ['ops', 'params'].includes(d.view) ? d.view : 'ops';
+    return { open: d.open !== false, view };
+  } catch (e) {
+    return { open: true, view: 'ops' };
+  }
+}
+
+function saveRailState(w) {
+  try {
+    localStorage.setItem(RAIL_KEY_PREFIX + w.key,
+      JSON.stringify({ open: w.rail.open, view: w.rail.view }));
+  } catch (e) { /* 忽略 */ }
+}
+
+/** 应用「参数栏展开状态 + 当前视图」到 DOM */
+function applyRailState(w) {
+  const side = w.els.sidebar;
+  const splitter = w.els.splitter;
+  if (!side) return;
+  side.classList.toggle('collapsed', !w.rail.open);
+  if (splitter) splitter.classList.toggle('collapsed', !w.rail.open);
+  // 只显示当前视图对应的卡
+  ['ops', 'params'].forEach((name) => {
+    const card = w.els.cards && w.els.cards[name];
+    if (!card) return;
+    const show = w.rail.open && w.rail.view === name;
+    card.el.classList.toggle('collapsed', !show);
+    const btn = w.els.rail && w.els.rail[name];
+    if (btn) {
+      btn.classList.toggle('active', w.rail.open && w.rail.view === name);
+    }
+  });
+  if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 220);
+}
+
+/** 参数视图当前是否可见（参数栏展开 + 当前视图是「参数设置」） */
+function isParamViewOpen(w) {
+  return !!(w.rail && w.rail.open && w.rail.view === 'params');
+}
+
+/** 点图标：切到该视图；若已经是该视图且已展开，则折叠整栏（VSCode 行为） */
+function toggleRail(w, name) {
+  if (w.rail.open && w.rail.view === name) {
+    w.rail.open = false;                 // 再点当前图标 → 折叠
+  } else {
+    w.rail.open = true;                  // 展开并切到该视图
+    w.rail.view = name;
+  }
+  saveRailState(w);
+  applyRailState(w);
+  // 切到参数视图时按需拉取 schema
+  if (w.rail.open && w.rail.view === 'params') loadSettings(w, w.currentCid);
+}
+
 function createWindow(key) {
   const m = moduleMap.get(key) || { key, name: key };
   const r = defaultRect();
@@ -514,8 +694,45 @@ function createWindow(key) {
   bar.appendChild(controls);
   node.appendChild(bar);
 
-  // 内容
-  const content = el('div', 'window-content');
+  // 内容：左侧活动栏 + 右侧主区（操作/通道/参数可折叠卡片 + 图表）
+  const body = el('div', 'window-body');
+  const rail = el('div', 'window-rail');
+  const railBtns = {};
+  [['ops', '操作与状态', RAIL_ICONS.ops],
+   ['params', '通道与参数', RAIL_ICONS.params]].forEach(([name, label, svg]) => {
+    const btn = el('button', 'rail-btn');
+    btn.type = 'button';
+    btn.dataset.card = name;
+    btn.title = label;
+    btn.innerHTML = svg;
+    btn.addEventListener('click', () => toggleRail(w, name));
+    rail.appendChild(btn);
+    railBtns[name] = btn;
+  });
+  body.appendChild(rail);
+
+  const content = el('div', 'window-content window-main');
+  const makeCard = (name, titleText) => {
+    const card = el('section', 'win-card');
+    card.dataset.card = name;
+    const head = el('div', 'card-head');
+    head.appendChild(el('span', 'card-title', titleText));
+    const chev = el('button', 'card-collapse', '⌄');
+    chev.type = 'button';
+    chev.title = '收起（折叠整个参数栏）';
+    head.appendChild(chev);
+    // 点卡片标题 = 折叠整栏（与 VSCode 点侧栏标题的 ✕ 同理）
+    head.addEventListener('click', () => {
+      if (w.rail.open && w.rail.view === name) toggleRail(w, name);
+    });
+    card.appendChild(head);
+    const cardBody = el('div', 'card-body');
+    card.appendChild(cardBody);
+    return { el: card, body: cardBody };
+  };
+
+  // 操作卡：统计 + 控制按钮
+  const opsCard = makeCard('ops', '操作与状态');
   const stats = el('div', 'win-stats');
   const statsMap = {};
   [['latest', '最新值'], ['state', '状态'], ['points', '数据点'], ['ylabel', 'Y 轴']].forEach(([f, label]) => {
@@ -526,8 +743,11 @@ function createWindow(key) {
     statsMap[f] = v;
     stats.appendChild(box);
   });
-  content.appendChild(stats);
-  // 多通道管理：每路独立的模式/端口/采样频率/连接/删除
+  opsCard.body.appendChild(stats);
+  const toolbar = el('div', 'win-toolbar');
+  opsCard.body.appendChild(toolbar);
+
+  // 通道区：每路独立的模式/端口/采样频率/连接/删除
   const channelsBox = el('div', 'win-conn win-channels');
   const channelList = el('div', 'channel-list');
   const addChannelBtn = el('button', 'conn-apply', '+ 新增通道');
@@ -536,25 +756,60 @@ function createWindow(key) {
   channelsBox.appendChild(el('span', 'conn-label', '通道'));
   channelsBox.appendChild(addChannelBtn);
   channelsBox.appendChild(channelList);
-  content.appendChild(channelsBox);
-  const toolbar = el('div', 'win-toolbar');
-  content.appendChild(toolbar);
-  const chartEl = el('div', 'win-chart');
-  content.appendChild(chartEl);
+
+  // 「通道与参数」卡：上半是通道列表，下半是参数表单
+  // （原「通道」「参数设置」两张卡合并——参数总是作用于某一路，
+  //   分开放反而要在两处来回找，合并后一眼看全）
+  const paramsCard = makeCard('params', '通道与参数');
+  const channelsSection = el('div', 'param-section param-section-channels');
+  channelsSection.appendChild(channelsBox);
+  paramsCard.body.appendChild(channelsSection);
+
+  const paramsSection = el('div', 'param-section param-section-values');
+  paramsSection.appendChild(el('div', 'param-section-title', '参数'));
+  const paramsBody = el('div', 'param-body');
+  paramsBody.appendChild(el('div', 'panel-hint', '展开后读取模块参数'));
+  paramsSection.appendChild(paramsBody);
   const params = el('pre', 'win-params', '读取中…');
-  content.appendChild(params);
-  node.appendChild(content);
+  paramsSection.appendChild(params);
+  const paramsStatus = el('div', 'param-status');
+  paramsSection.appendChild(paramsStatus);
+  paramsCard.body.appendChild(paramsSection);
+
+  // ---- 左参数栏 + 拖拽分隔线 + 右图表 ----
+  const sidebar = el('div', 'win-sidebar');
+  const splitter = el('div', 'win-splitter');
+  splitter.title = '拖动调整参数栏宽度';
+  const mainPane = el('div', 'win-main-pane');
+  const chartEl = el('div', 'win-chart');
+  mainPane.appendChild(chartEl);
+
+  sidebar.append(opsCard.el, paramsCard.el);
+  content.append(sidebar, splitter, mainPane);
+  body.appendChild(content);
+  node.appendChild(body);
   windowsEl.appendChild(node);
 
   const w = {
     key, el: node, chart: null, busy: false, busyCmd: false,
+    settings: null, currentCid: null, settingsBusy: false,
+    paramBusy: false, settingsAt: 0,
+    // 活动栏状态：{open: 参数栏是否展开, view: 当前显示哪张卡}
+    rail: loadRailState(key),
     state: { minimized: false, maximized: false },
     els: {
       title, state: title.querySelector('.win-state'), stats: statsMap, toolbar, chart: chartEl, params,
+      rail: railBtns,
+      cards: { ops: opsCard, params: paramsCard },
+      paramsBody, paramsStatus,
       max: btnMax,
       channels: { box: channelsBox, list: channelList, add: addChannelBtn },
+      sidebar, splitter, mainPane,
     },
   };
+
+  // 参数栏宽度：拖拽分隔线调整，记进 localStorage 下次沿用
+  initSplitter(w);
 
   // 多通道交互
   addChannelBtn.addEventListener('click', () => addChannel(w, addChannelBtn));
@@ -564,6 +819,9 @@ function createWindow(key) {
   btnMax.addEventListener('click', () => toggleMaximize(w));
   btnClose.addEventListener('click', () => closeWindow(w));
   node.addEventListener('pointerdown', () => focusWindow(w), true);
+  // 恢复上次的活动栏状态（展开与否 + 显示哪张卡）
+  applyRailState(w);
+  if (w.rail.open && w.rail.view === 'params') loadSettings(w, w.currentCid);
   makeDraggable(w, bar);
   return w;
 }
@@ -655,6 +913,313 @@ function makeDraggable(w, handle) {
   };
   handle.addEventListener('pointerup', stop);
   handle.addEventListener('pointercancel', stop);
+}
+
+/* ---------- 参数卡：按内核 schema 动态渲染 ---------- */
+async function loadSettings(w, cid) {
+  if (!isParamViewOpen(w) || w.settingsBusy) return;
+  w.settingsBusy = true;
+  try {
+    let url = `/api/modules/${encodeURIComponent(w.key)}/settings`;
+    if (cid !== undefined && cid !== null && cid !== '') {
+      url += `?channel_id=${encodeURIComponent(cid)}`;
+    }
+    const d = await api(url);
+    w.settings = d;
+    w.settingsAt = Date.now();
+    if (d.channel_id !== undefined && d.channel_id !== null) {
+      w.currentCid = d.channel_id;
+    } else {
+      // 当前通道被删除时回退到第一路，避免继续向已不存在的通道写参数
+      const first = (d.channels || [])[0];
+      const fallback = first ? first.id : null;
+      if (fallback !== null && w.currentCid !== fallback) {
+        w.currentCid = fallback;
+        w.settingsBusy = false;
+        return loadSettings(w, fallback);
+      }
+      w.currentCid = fallback;
+    }
+    renderSettings(w);
+  } catch (e) {
+    w.els.paramsBody.innerHTML = '';
+    w.els.paramsBody.appendChild(
+      el('div', 'panel-hint', '参数读取失败：' + e.message));
+  } finally {
+    w.settingsBusy = false;
+  }
+}
+
+/** 参数卡内有焦点时不重建表单，避免打断正在输入的值 */
+function paramsHasFocus(w) {
+  if (!isParamViewOpen(w)) return false;
+  const a = document.activeElement;
+  if (!a) return false;
+  return w.els.cards.params.el.contains(a) &&
+    /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(a.tagName);
+}
+
+/** 轮询/SSE 刷新时同步参数值：节流 2s，且不打断正在编辑的控件 */
+function maybeRefreshSettings(w) {
+  if (!isParamViewOpen(w) || w.settingsBusy || w.paramBusy) return;
+  if (paramsHasFocus(w)) return;
+  if (Date.now() - (w.settingsAt || 0) < 2000) return;
+  loadSettings(w, w.currentCid);
+}
+
+function setParamStatus(w, text, kind) {
+  const node = w.els.paramsStatus;
+  if (!node) return;
+  node.textContent = text || '';
+  node.className = 'param-status' + (kind ? ' ' + kind : '');
+}
+
+function paramValueText(v) {
+  if (v === undefined || v === null) return '';
+  return String(v);
+}
+
+function buildParamControl(w, field, values) {
+  const val = values[field.key];
+  if (field.type === 'select') {
+    const sel = document.createElement('select');
+    sel.className = 'param-input param-select';
+    (field.options || []).forEach((o) => {
+      const opt = document.createElement('option');
+      opt.value = String(o.value);
+      opt.textContent = o.label !== undefined ? o.label : String(o.value);
+      sel.appendChild(opt);
+    });
+    if (val !== undefined && val !== null) sel.value = String(val);
+    sel.addEventListener('change', () => saveParam(w, field, sel.value, sel));
+    return sel;
+  }
+  if (field.type === 'boolean') {
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'param-check';
+    cb.checked = !!val;
+    cb.addEventListener('change', () => saveParam(w, field, cb.checked, cb));
+    return cb;
+  }
+  const inp = document.createElement('input');
+  inp.type = 'number';
+  inp.className = 'param-input param-number';
+  if (field.min !== undefined) inp.min = String(field.min);
+  if (field.max !== undefined) inp.max = String(field.max);
+  if (field.step !== undefined) inp.step = String(field.step);
+  inp.value = paramValueText(val);
+  inp.addEventListener('change', () => {
+    const num = Number(inp.value);
+    if (!isFinite(num)) {
+      toast((field.label || field.key) + ' 需要数字');
+      inp.value = paramValueText(val);
+      return;
+    }
+    saveParam(w, field, num, inp);
+  });
+  return inp;
+}
+
+function buildParamField(w, field, values) {
+  const wrap = el('div', 'param-field');
+  if (field.type === 'points') {
+    wrap.appendChild(buildPointsEditor(w, field, values[field.key]));
+    if (field.hint) wrap.appendChild(el('div', 'param-hint', field.hint));
+    return wrap;
+  }
+  const row = el('div', 'param-row');
+  row.appendChild(el('span', 'param-label', field.label || field.key));
+  row.appendChild(buildParamControl(w, field, values));
+  if (field.unit) row.appendChild(el('span', 'param-unit', field.unit));
+  wrap.appendChild(row);
+  if (field.hint) wrap.appendChild(el('div', 'param-hint', field.hint));
+  return wrap;
+}
+
+/** pH 校准点表格：每组 [pH 值, ADC 原始值]，点数即校准模式 */
+function buildPointsEditor(w, field, points) {
+  const box = el('div', 'param-points-box');
+  const head = el('div', 'param-row');
+  head.appendChild(el('span', 'param-label', field.label || '校准点'));
+  const max = field.max_points || 3;
+  const list = el('div', 'param-points');
+  const add = el('button', 'conn-mini', '＋ 添加点');
+  add.type = 'button';
+  const reset = el('button', 'conn-mini', '载入默认');
+  reset.type = 'button';
+  const apply = el('button', 'conn-apply', '应用校准');
+  apply.type = 'button';
+  const rows = Array.isArray(points) ? points : [];
+
+  const syncAddState = () => {
+    add.disabled = list.querySelectorAll('.param-point-row').length >= max;
+  };
+
+  const addRow = (p) => {
+    if (list.querySelectorAll('.param-point-row').length >= max) {
+      toast('最多 ' + max + ' 组校准点');
+      return;
+    }
+    const r = el('div', 'param-point-row');
+    const ph = document.createElement('input');
+    ph.type = 'number';
+    ph.step = '0.01';
+    ph.className = 'param-input param-point';
+    ph.placeholder = field.ph_label || 'pH 值';
+    const adc = document.createElement('input');
+    adc.type = 'number';
+    adc.step = '1';
+    adc.className = 'param-input param-point';
+    adc.placeholder = field.adc_label || 'ADC 值';
+    if (p) { ph.value = String(p[0]); adc.value = String(p[1]); }
+    const del = el('button', 'conn-mini danger', '删除');
+    del.type = 'button';
+    del.addEventListener('click', () => {
+      r.remove();
+      syncAddState();
+    });
+    r.append(ph, adc, del);
+    r._ph = ph;
+    r._adc = adc;
+    list.appendChild(r);
+    syncAddState();
+  };
+
+  head.appendChild(add);
+  if (Array.isArray(field.default_points) && field.default_points.length) {
+    head.appendChild(reset);
+  }
+  head.appendChild(apply);
+  box.appendChild(head);
+
+  const cols = el('div', 'param-point-head');
+  cols.append(
+    el('span', 'param-point-col', field.ph_label || 'pH 值'),
+    el('span', 'param-point-col', field.adc_label || 'ADC 原始值'),
+    el('span', 'param-point-col param-point-col-op', '操作'));
+  box.appendChild(cols);
+  box.appendChild(list);
+  rows.slice(0, max).forEach(addRow);
+
+  add.addEventListener('click', () => addRow(null));
+  reset.addEventListener('click', () => {
+    list.innerHTML = '';
+    (field.default_points || []).slice(0, max).forEach(addRow);
+    syncAddState();
+  });
+  apply.addEventListener('click', () => {
+    const vals = [];
+    list.querySelectorAll('.param-point-row').forEach((r) => {
+      const ph = Number(r._ph.value);
+      const adc = Number(r._adc.value);
+      if (isFinite(ph) && isFinite(adc)) vals.push([ph, adc]);
+    });
+    if (!vals.length) {
+      toast('请至少填写一组校准点');
+      return;
+    }
+    saveParam(w, field, vals, apply);
+  });
+  syncAddState();
+  return box;
+}
+
+function settingsSignature(d) {
+  try {
+    return JSON.stringify([d.schema, d.values, d.channel_values,
+                           d.channels, d.channel_id]);
+  } catch (e) {
+    return String(Date.now());
+  }
+}
+
+function renderSettings(w) {
+  const d = w.settings;
+  const body = w.els.paramsBody;
+  if (!body || !d) return;
+  // 轮询/SSE 刷新时，若参数值没变则不重建表单，避免打断编辑与闪烁
+  const sig = settingsSignature(d);
+  if (w.settingsSig === sig) return;
+  w.settingsSig = sig;
+  body.innerHTML = '';
+  const schema = Array.isArray(d.schema) ? d.schema : [];
+  setParamStatus(w, '');
+  if (!schema.length) {
+    body.appendChild(el('div', 'panel-hint',
+      '该模块无专属参数；采样间隔请在通道卡调整。'));
+    return;
+  }
+  const hasChannel = schema.some((s) => s.scope === 'channel');
+  if (hasChannel) {
+    const row = el('div', 'param-row param-channel-row');
+    row.appendChild(el('span', 'param-label', '当前通道'));
+    const sel = document.createElement('select');
+    sel.className = 'param-input param-select';
+    (d.channels || []).forEach((ch) => {
+      const opt = document.createElement('option');
+      opt.value = String(ch.id);
+      opt.textContent = ch.name;
+      sel.appendChild(opt);
+    });
+    if (d.channel_id !== undefined && d.channel_id !== null) {
+      sel.value = String(d.channel_id);
+    }
+    sel.addEventListener('change', () => {
+      const cid = parseInt(sel.value, 10);
+      w.currentCid = isFinite(cid) ? cid : null;
+      loadSettings(w, w.currentCid);
+    });
+    row.appendChild(sel);
+    body.appendChild(row);
+  }
+  [['module', '模块参数', d.values || {}],
+   ['channel', '当前通道参数', d.channel_values || {}]].forEach(
+    ([scope, title, values]) => {
+      const fields = schema.filter((s) => s.scope === scope);
+      if (!fields.length) return;
+      body.appendChild(el('div', 'param-group-title', title));
+      fields.forEach((f) => body.appendChild(buildParamField(w, f, values)));
+    });
+}
+
+async function saveParam(w, field, value, ctrl) {
+  if (w.paramBusy) return;
+  w.paramBusy = true;
+  if (ctrl) ctrl.disabled = true;
+  if (w.els.paramsBody) w.els.paramsBody.classList.add('saving');
+  setParamStatus(w, '保存中…');
+  const payload = { key: field.key, value };
+  if (field.scope === 'channel' && w.currentCid !== null &&
+      w.currentCid !== undefined) {
+    payload.channel_id = w.currentCid;
+  }
+  try {
+    const d = await api(`/api/modules/${encodeURIComponent(w.key)}/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (d.schema) {
+      w.settings = Object.assign({}, w.settings, d);
+      w.settingsAt = Date.now();
+      renderSettings(w);
+    } else {
+      await loadSettings(w, w.currentCid);
+    }
+    setParamStatus(w, d.message || '已保存', 'ok');
+    toast(d.message || ((field.label || field.key) + ' 已保存'));
+    scheduleOverview();
+  } catch (e) {
+    setParamStatus(w, '保存失败：' + e.message, 'err');
+    toast('参数保存失败：' + e.message);
+    w.settingsSig = null;   // 强制回读并重建，丢弃未生效的输入
+    await loadSettings(w, w.currentCid);
+  } finally {
+    w.paramBusy = false;
+    if (w.els.paramsBody) w.els.paramsBody.classList.remove('saving');
+    if (ctrl && ctrl.isConnected) ctrl.disabled = false;
+  }
 }
 
 /* ---------- 任务栏窗口按钮 ---------- */
@@ -864,6 +1429,7 @@ async function refreshWindow(w) {
     w.els.params.textContent = typeof snap.params === 'string'
       ? snap.params
       : JSON.stringify(snap.params || {}, null, 1);
+    maybeRefreshSettings(w);
     drawChart(w, series.points || [], snap.x_label, yLabel, series.channels || []);
     syncWindowStates();
   } catch (e) {
@@ -889,16 +1455,20 @@ const ACTION_LABEL = {
 };
 
 function renderControls(w, actions) {
-  const key = actions.join(',');
+  // 只保留无参数控制动作；set_unit / set_mode / set_calibration 等设置项
+  // 由参数卡负责，避免点击后因缺少参数而失败
+  const buttons = actions.filter(
+    (a) => Object.prototype.hasOwnProperty.call(ACTION_LABEL, a));
+  const key = buttons.join(',');
   if (w.els.toolbar.dataset.actions === key) return;
   w.els.toolbar.dataset.actions = key;
   w.els.toolbar.innerHTML = '';
-  if (!actions.length) {
+  if (!buttons.length) {
     w.els.toolbar.appendChild(el('span', 'panel-hint', '该模块无可用控制动作'));
     return;
   }
-  actions.forEach((a) => {
-    const btn = el('button', 'ctrl-btn', ACTION_LABEL[a] || a);
+  buttons.forEach((a) => {
+    const btn = el('button', 'ctrl-btn', ACTION_LABEL[a]);
     btn.type = 'button';
     btn.addEventListener('click', () => sendAction(w, a, btn));
     w.els.toolbar.appendChild(btn);
