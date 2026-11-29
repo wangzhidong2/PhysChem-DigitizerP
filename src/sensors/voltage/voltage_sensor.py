@@ -340,14 +340,18 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         self.divider_spin.setSingleStep(0.1)
         self.divider_spin.setValue(self.divider_ratio)
         self.divider_spin.setSuffix(" x")
-        # 固定窄宽度：分压比最长 1000.00，无需默认的宽输入框，否则两个
-        # 数字框占掉整行，把后面的「显示单位/去皮」挤换行。FlowLayout 按
-        # sizeHint 排版，故用 _FlowFixedWidth 容器锁定排版宽度
-        self.divider_spin.setFixedWidth(136)
+        # 固定宽度（不能用默认宽输入框，否则两个数字框占掉整行，把后面的
+        # 「显示单位/去皮」挤换行）。FlowLayout 按 sizeHint 排版，故用
+        # FlowFixedWidth 容器锁定排版宽度。
+        # 宽度按最长内容 "1000.00 x" 定：文字区约 84px + 左内边距 8 +
+        # 两个箭头 62 + 间隙/右边距 8 ≈ 162，取 164。此前写 136 时文字区
+        # 只剩 57px，"1.00 x" 会被截断。
+        _spin_w = 164
+        self.divider_spin.setFixedWidth(_spin_w)
         self.divider_spin.setFixedHeight(36)
         self.divider_spin.setToolTip(params_hint_text)
         self.divider_spin.valueChanged.connect(self.on_divider_changed)
-        params_row.addWidget(FlowFixedWidth(self.divider_spin, 136))
+        params_row.addWidget(FlowFixedWidth(self.divider_spin, _spin_w))
 
         amp_label = BodyLabel("放大倍数:")
         amp_label.setToolTip(params_hint_text)
@@ -358,12 +362,12 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         self.amp_spin.setSingleStep(0.1)
         self.amp_spin.setValue(self.amp_ratio)
         self.amp_spin.setSuffix(" x")
-        # 同上：固定窄宽度，避免与分压比一起把参数行撑爆导致换行
-        self.amp_spin.setFixedWidth(136)
+        # 同上：固定宽度，避免与分压比一起把参数行撑爆导致换行
+        self.amp_spin.setFixedWidth(_spin_w)
         self.amp_spin.setFixedHeight(36)
         self.amp_spin.setToolTip(params_hint_text)
         self.amp_spin.valueChanged.connect(self.on_amp_changed)
-        params_row.addWidget(FlowFixedWidth(self.amp_spin, 136))
+        params_row.addWidget(FlowFixedWidth(self.amp_spin, _spin_w))
 
         self.actual_range_label = BodyLabel(f"实际量程: -{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V~+{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V")
         self.actual_range_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))

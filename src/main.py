@@ -2130,6 +2130,10 @@ class SettingsWidget(QWidget):
         self._log_max_spin.setValue(max_entries)
         self._log_max_spin.setSuffix(" 条")
         self._log_max_spin.setToolTip("logs.json 最大保留条数，超出后自动裁剪最旧记录")
+        # 最宽内容 "200000 条" 实测要 112px 文字区；控件宽度 = 左内边距 8 +
+        # 文字区 + 间隙 4 + 两个箭头 62 + 右边距 4 ≈ 190，取 200 留余量
+        # （默认 120px 时文字区只剩 41px，"5000 条" 会被截成 "50("）。
+        self._log_max_spin.setMinimumWidth(200)
         self._log_max_spin.valueChanged.connect(self._on_log_max_changed)
         card.hBoxLayout.addWidget(self._log_max_spin)
         card.hBoxLayout.addSpacing(16)

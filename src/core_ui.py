@@ -5696,6 +5696,57 @@ class _SpinTextFix:
         le.setGeometry(self._PAD_LEFT, self._PAD_Y,
                        avail, max(1, self.height() - 2 * self._PAD_Y))
 
+    def _text_pixel_width(self):
+        """当前文本（数值 + 前缀 + 后缀）需要的像素宽度。
+
+        取「最大值」与「当前值」两者的较宽者：正在编辑小数值时，
+        用户点到上限也不会因为框变窄而截断。
+        """
+        le = self.lineEdit()
+        if le is None:
+            return 0
+        fm = le.fontMetrics()
+        cands = [self.text()]
+        try:
+            # 上限值往往最长（如 200000），一并考虑
+            mx = self.maximum()
+            cands.append(self.textFromValue(mx))
+        except Exception:
+            pass
+        return max((fm.horizontalAdvance(t) for t in cands if t), default=0)
+
+    def sizeHint(self):
+        """按「箭头 + 文本实际宽度」给建议尺寸。
+
+        库原生 sizeHint 是按含 80px 内边距的老布局算的，与实际可用宽度
+        对不上；不覆盖的话控件会被摆得过窄，文字区放不下 "5.0 %"、
+        "200000 条" 这类内容（表现为末尾被截成 "50("）。
+        """
+        hint = super().sizeHint()
+        try:
+            reserved = 2 * self._BTN_W + self._BTN_SPACING + self._PAD_RIGHT
+            need = self._text_pixel_width()
+            # 文字宽 + 左内边距 + 右侧保留区 + 一点呼吸空间
+            want = need + self._PAD_LEFT + reserved + 6
+            if want > hint.width():
+                hint.setWidth(want)
+        except Exception:
+            pass
+        return hint
+
+    def minimumSizeHint(self):
+        """最小尺寸同样以能完整显示内容为准，避免被父布局压到截断。"""
+        base = super().minimumSizeHint()
+        try:
+            reserved = 2 * self._BTN_W + self._BTN_SPACING + self._PAD_RIGHT
+            need = self._text_pixel_width()
+            want = need + self._PAD_LEFT + reserved + 6
+            if want > base.width():
+                base.setWidth(want)
+        except Exception:
+            pass
+        return base
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._relayout_spin_lineedit()
