@@ -88,6 +88,30 @@
       <div id="font-hint" class="panel-hint">字体为服务端内嵌（HarmonyOS Sans SC），手机等未装该字体的设备也能正常显示</div>
     </div>
     <div class="panel-section">
+      <div class="panel-section-title">运行日志</div>
+      <div class="switch-row">
+        <label class="switch">
+          <input id="log-switch" type="checkbox">
+          <span class="switch-slider"></span>
+        </label>
+        <span id="log-state" class="switch-label">关闭</span>
+      </div>
+      <div class="font-row" style="margin-top:6px">
+        <select id="log-level" title="日志详细度">
+          <option value="warning">简略（仅警告/错误）</option>
+          <option value="info">标准（应用事件）</option>
+          <option value="debug">详细（含串口数据）</option>
+        </select>
+        <input id="log-max" type="number" min="100" max="200000" step="100"
+               title="logs.json 最大保留条数" style="width:110px">
+      </div>
+      <div class="font-row" style="margin-top:6px">
+        <button id="log-download" class="btn-primary" type="button"
+                title="下载 logs.json">下载日志</button>
+      </div>
+      <div id="log-hint" class="panel-hint">开关控制是否写入 logs.json；控制台始终显示运行日志</div>
+    </div>
+    <div class="panel-section">
       <div class="panel-section-title">服务</div>
       <div id="service-info" class="panel-hint">—</div>
     </div>
