@@ -471,6 +471,19 @@ python src/start.py gui       # 同理直接进 GUI
 
 启动后浏览器打开 `http://127.0.0.1:8765`，界面与桌面端的网页仪表盘完全一致（实时曲线、模块控制、连接管理、参数卡）。MCP 仍可接：`PCD_BACKEND=http PCD_API_BASE=http://127.0.0.1:8765` 指向本服务即可，Agent 与浏览器操作的是同一份内核状态。
 
+**终端交互命令**：在终端直接敲命令即可（stdin 是终端时自动启用，`PCD_INTERACTIVE=1/0` 可强制开/关）：
+
+```
+status                             服务与鉴权状态
+modules                            模块列表（key / 连接 / 采集 / 点数）
+collect <key> <start|stop|toggle>  启停采集
+token                              显示密钥状态（不回读明文）
+token regen                        重生局域网密钥并打印到终端
+help / quit                        帮助 / 退出
+```
+
+启动时终端会打印局域网地址与访问密钥；`token regen` 可随时换密钥并把新值打到终端（网页端 `/api/token/regenerate` 走同一套逻辑）。非交互场景（如 Docker 日志、`start.py` 子进程）自动退化为纯服务模式，按 `Ctrl+C` 退出。
+
 **环境变量**（都不设就是本机回环、免密钥）：
 
 | 变量 | 默认 | 说明 |
@@ -482,6 +495,7 @@ python src/start.py gui       # 同理直接进 GUI
 | `PCD_CORS` | `0` | 是否允许跨域 |
 | `PCD_SENSORS_DIR` | `src/sensors` | 传感器目录 |
 | `PCD_LOG` | `0` | 设为 `1` 打开内核详细日志 |
+| `PCD_INTERACTIVE` | 自动 | 强制交互命令控制台：`1` 开 / `0` 关；缺省按 stdin 是否终端判断 |
 
 局域网示例（控制台会打印局域网地址与密钥）：
 
