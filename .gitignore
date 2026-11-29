@@ -59,3 +59,8 @@ logs.json.tmp
 sensor_config.json
 # 各模块保存的实验数据 CSV（运行时生成）
 *_sensor_data_*.csv
+
+# 一次性审查/验证产物（本地保留，不入库）
+.audit/
+review-tests/
+REVIEW_TEST_PLAN.md
