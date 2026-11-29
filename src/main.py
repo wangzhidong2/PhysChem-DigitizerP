@@ -22,6 +22,14 @@ import re
 import webbrowser
 from pathlib import Path
 
+# 无头模式分流：必须在任何 Qt / qfluentwidgets / core_ui 导入之前判断，
+# 否则无 GUI 环境会在 import 阶段就崩。命中后直接把控制权交给 headless.py，
+# 本模块后续的重型 UI import 一行都不会执行。
+#   python src/main.py headless
+if len(sys.argv) > 1 and sys.argv[1].lower() == 'headless':
+    import headless
+    sys.exit(headless.main())
+
 # 组件库加载引导：优先用 src/ 内嵌副本（src/qfluentwidgets 等），
 # 内嵌目录缺失时自动回退到 pip 已安装的同名库。必须在 qfluentwidgets
 # 之前导入，见 _vendor_boot.py 头部说明。

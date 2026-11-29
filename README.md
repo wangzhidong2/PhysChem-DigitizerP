@@ -449,6 +449,49 @@ python ./src/main.py
 > - **数据记录区与原始数据读数固定使用等宽字体**（Cascadia Code），不随此项切换——等宽才能保证数字对齐。
 > - 图表坐标轴文字会跟随新字体重绘。
 
+### 6.9.1.无头模式（无 GUI，仅浏览器访问）
+
+不想装 / 装不了 Qt（服务器、Docker、树莓派、无显示器环境）时，可以只启动内核 + HTTP 数据接口，用浏览器访问仪表盘——这就是**无头模式**。入口是 `src/headless.py`，**完全不 import PySide6 / qfluentwidgets / core_ui**，内核加载与 MCP 的 local 后端共用同一套逻辑（只加载 `_kernel*.py`，不碰 View 文件）。
+
+```bash
+pip install flask        # 无头模式下 flask 是必需依赖（不再是可选插件）
+```
+
+三种启动方式，效果完全一样（工作目录都必须是项目根目录）：
+
+```bash
+python src/headless.py        # 直接跑无头入口
+python src/main.py headless   # 给主程序加 headless 参数，会在导入 Qt 之前分流到无头
+python src/start.py           # 交互式启动器：菜单选 1) GUI 或 2) 无头
+python src/start.py headless  # 启动器带参数，跳过菜单直接进无头
+python src/start.py gui       # 同理直接进 GUI
+```
+
+> `start.py` 是零第三方依赖的启动器，用它拉起 GUI 或无头时用**独立子进程**，两套 import（Qt / Flask）互不污染。直接双击 `start.py` 也能用。
+
+启动后浏览器打开 `http://127.0.0.1:8765`，界面与桌面端的网页仪表盘完全一致（实时曲线、模块控制、连接管理、参数卡）。MCP 仍可接：`PCD_BACKEND=http PCD_API_BASE=http://127.0.0.1:8765` 指向本服务即可，Agent 与浏览器操作的是同一份内核状态。
+
+**环境变量**（都不设就是本机回环、免密钥）：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PCD_HEADLESS_HOST` | `127.0.0.1` | 设 `0.0.0.0` 允许局域网设备访问 |
+| `PCD_HEADLESS_PORT` | `8765` | 端口 |
+| `PCD_TOKEN` | 空 | 局域网令牌；回环访问永远免密钥。局域网开启鉴权但没设时会自动生成并打印在控制台 |
+| `PCD_AUTH` | `1` | 局域网是否鉴权：`0` 表示关闭（同网段免令牌，仅限可信网络） |
+| `PCD_CORS` | `0` | 是否允许跨域 |
+| `PCD_SENSORS_DIR` | `src/sensors` | 传感器目录 |
+| `PCD_LOG` | `0` | 设为 `1` 打开内核详细日志 |
+
+局域网示例（控制台会打印局域网地址与密钥）：
+
+```bash
+PCD_HEADLESS_HOST=0.0.0.0 PCD_TOKEN=mysecret python src/headless.py
+# 局域网设备访问 http://<本机IP>:8765，地址栏带 ?token=mysecret
+```
+
+> 无头模式与桌面端**不要同时连同一个串口**：串口是独占资源。要么只跑无头服务，要么桌面端开着时用 `http` 后端让两者共享同一份状态（见 6.11）。无头服务自身不持久化网页设置（字体等用默认值），令牌重生只在本次运行有效。
+
 ### 6.10.数据接口与浏览器仪表盘（flaskserver）
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/f90dec07-d72d-49e6-b33b-defa0a472f4f/image.png 'image.png')
 把实验数据开放给 **AI Agent**（REST / MCP）与**浏览器仪表盘**。这是**可选插件**：删掉整个 `./src/flaskserver/` 目录，主程序行为完全不变（主页卡片消失、不占端口）。
