@@ -477,10 +477,13 @@ python src/start.py gui       # 同理直接进 GUI
 status                             服务与鉴权状态
 modules                            模块列表（key / 连接 / 采集 / 点数）
 collect <key> <start|stop|toggle>  启停采集
+lan on|off|status                  开关局域网访问（重新绑定监听地址）
 token                              显示密钥状态（不回读明文）
 token regen                        重生局域网密钥并打印到终端
 help / quit                        帮助 / 退出
 ```
+
+局域网访问可在 **CLI**（`lan on` / `lan off`）和 **WebUI**（开始菜单 → 局域网访问开关）两处切换，效果一致：服务会在约 0.5 s 内重新绑定 `127.0.0.1` ↔ `0.0.0.0`，端口不变，令牌按需生成。
 
 启动时终端会打印局域网地址与访问密钥；`token regen` 可随时换密钥并把新值打到终端（网页端 `/api/token/regenerate` 走同一套逻辑）。非交互场景（如 Docker 日志、`start.py` 子进程）自动退化为纯服务模式，按 `Ctrl+C` 退出。
 
@@ -504,7 +507,7 @@ PCD_HEADLESS_HOST=0.0.0.0 PCD_TOKEN=mysecret python src/headless.py
 # 局域网设备访问 http://<本机IP>:8765，地址栏带 ?token=mysecret
 ```
 
-> 无头模式与桌面端**不要同时连同一个串口**：串口是独占资源。要么只跑无头服务，要么桌面端开着时用 `http` 后端让两者共享同一份状态（见 6.11）。无头服务自身不持久化网页设置（字体等用默认值），令牌重生只在本次运行有效。
+> 无头模式与桌面端**不要同时连同一个串口**：串口是独占资源。要么只跑无头服务，要么桌面端开着时用 `http` 后端让两者共享同一份状态（见 6.11）。网页字体设置用默认值（无头不加载 `core_ui`），但**运行日志设置会持久化到 `app_config.json`**，与桌面端共用；令牌重生只在本次运行有效。
 
 ### 6.10.数据接口与浏览器仪表盘（flaskserver）
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/f90dec07-d72d-49e6-b33b-defa0a472f4f/image.png 'image.png')
@@ -518,6 +521,7 @@ PCD_HEADLESS_HOST=0.0.0.0 PCD_TOKEN=mysecret python src/headless.py
 | **实时双向同步** | 桌面端与网页端操作的是同一份内核状态：任一端改名/改色/换模式/改采样间隔/校准/显隐/增删通道/启停采集，另一端立即刷新（桌面 ≈10–20 ms，网页走 SSE 推送） |
 | **仪表盘登录** | **本机回环访问免密钥**，打开即进桌面；只有从局域网打开且开启鉴权时才显示登录页，登录后地址栏自动带 `?token=`，刷新或分享链接可直接进入 |
 | **REST API** | `/api/health`、`/api/modules`、`/api/modules/<key>`、`/series`、`/export.csv`、`/events`，以及 `collect`／`command`／`params` 控制端点 |
+| **运行日志设置** | 仪表盘 **开始菜单 → 运行日志** 可开关「写入 logs.json」、调详细度（简略/标准/详细）与最大条数、一键下载日志；与桌面端设置页共用 `app_config.json`，即时生效（见 6.10.1） |
 | **MCP 服务** | `./src/flaskserver/mcp_server.py` 按 **MCP 2026-07-28** 暴露 13 个工具（读状态／改参数／采集／校准／导出／生成报告）；支持 `http`（连桌面端）与 `local`（进程内直连内核，无 GUI）两种后端；每个工具统一回传 `ok/error/hint/state` |
 
 同步机制：`KernelRegistry` 订阅每个传感器内核的事件总线，写入带单调序号的环形日志，
@@ -526,6 +530,25 @@ PCD_HEADLESS_HOST=0.0.0.0 PCD_TOKEN=mysecret python src/headless.py
 （每路最多 2 次/秒），网页在推送正常时自动跳过 1 s 轮询，掉线后回落到轮询兜底。
 
 仪表盘的**默认字体是内嵌的 HarmonyOS Sans SC**（`./src/assets/fonts/*.woff2`，由服务端 `/font.css` + `/font-file` 提供）——手机等**从未安装该字体**的设备打开也能正常显示。在仪表盘 **开始菜单 → 外观 → 字体** 里可随时切换，选择保存在服务端（`app_config.json` 的 `WebDashboard.FontFamily`），因此局域网内多台设备、多个浏览器表现一致，且与桌面端的「应用字体」互不干扰。
+
+#### 6.10.1.网页端运行日志设置
+
+仪表盘 **开始菜单 → 运行日志** 与桌面端设置页的「运行日志」卡片共用同一份 `app_config.json`（`General.LogEnabled/LogLevel/LogMaxEntries`），任一端改动即时生效：
+
+- **开关**：是否把运行日志写入项目目录 `logs.json`；控制台始终显示日志，开关只决定落盘与否
+- **详细度**：简略（仅警告/错误）／标准（应用事件，默认）／详细（含串口原始数据）
+- **最大条数**：`logs.json` 最多保留条数（100~200000，超出自动裁剪最旧记录）
+- **下载日志**：一键下载 `logs.json`（局域网来源需带密钥）
+
+对应 API：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/settings/log` | 读当前日志设置 + 日志文件路径/大小/是否存在 |
+| POST | `/api/settings/log` | 写设置，如 `{"enabled":true,"level":"info","max_entries":5000}`；先持久化再即时生效 |
+| GET | `/api/logs/download` | 下载 `logs.json`（无日志时 404） |
+
+> 写日志设置需要令牌时只对局域网来源生效；本机回环免令牌。无头模式没有 `core_ui`，日志配置由服务端用标准库直接读写 `app_config.json`（临时文件 + 原子替换），因此桌面端与网页端改的是同一份、不会互相覆盖。
 
 ⚠️ 「局域网访问」开关会把监听地址改为 `0.0.0.0`（手机／其他电脑可访问）。**令牌只约束局域网来源：本机回环永远免密钥；局域网默认要密钥，也可以在卡片里显式关掉——关掉后同网段任何设备都能控制实验，请仅在可信网络中这样做。**
 

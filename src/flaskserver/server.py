@@ -19,6 +19,8 @@ flaskserver.server — Flask app、路由、token 校验、静态托管
 import json
 import os
 import socket
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -28,6 +30,13 @@ from flask import (Flask, jsonify, request, Response, send_file,
 _WEB_DIR = Path(__file__).parent / 'web'
 #: 内嵌字体目录：与主程序共用 src/assets/fonts/（本文件在 src/flaskserver/ 下，上溯两级为 src/）
 _FONT_DIR = Path(__file__).resolve().parent.parent / 'assets' / 'fonts'
+#: app_config.json：与桌面端共用（本文件在 src/flaskserver/ 下，上溯两级为 src/）
+_APP_CONFIG_PATH = Path(__file__).resolve().parent.parent / 'app_config.json'
+#: 日志配置读写锁：桌面端 qconfig 与网页可能同时写 app_config.json，串行化本进程内的写
+_LOG_CFG_LOCK = threading.Lock()
+#: 日志设置合法值
+_LOG_LEVELS = ('warning', 'info', 'debug')
+_LOG_DEFAULTS = {'enabled': True, 'level': 'info', 'max_entries': 5000}
 _READ_TIMEOUT_S = 8.0
 
 #: 浏览器仪表盘内嵌字体：字体族名 → 文件基准名（不含扩展名）。
@@ -81,6 +90,79 @@ def lan_ip():
 
 #: 兼容旧名（模块内原有调用点仍用 _lan_ip）
 _lan_ip = lan_ip
+
+
+# ============================================================
+# 运行日志设置：读写 app_config.json 的 General.Log*，并即时生效
+#
+# 与桌面端设置页共用同一份 app_config.json。读用标准库直接解析，写用临时
+# 文件 + 原子替换（进程内加锁），不依赖 PySide6/qconfig，因此无头模式同样可用。
+# 即时生效统一走 core.set_log_*()，避免"存了配置但当前进程没变"。
+# ============================================================
+
+def _read_log_config():
+    """从 app_config.json 读日志三项；文件缺失/损坏时回退默认值。"""
+    cfg = dict(_LOG_DEFAULTS)
+    try:
+        with open(_APP_CONFIG_PATH, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        general = data.get('General') or {}
+        enabled = general.get('LogEnabled')
+        level = general.get('LogLevel')
+        max_entries = general.get('LogMaxEntries')
+        if isinstance(enabled, bool):
+            cfg['enabled'] = enabled
+        if isinstance(level, str) and level.lower() in _LOG_LEVELS:
+            cfg['level'] = level.lower()
+        try:
+            n = int(max_entries)
+            if 100 <= n <= 200000:
+                cfg['max_entries'] = n
+        except (TypeError, ValueError):
+            pass
+    except Exception:
+        pass
+    return cfg
+
+
+def _write_log_config(enabled=None, level=None, max_entries=None):
+    """把日志三项写回 app_config.json（保留其余字段），返回最终值。
+
+    用临时文件 + os.replace 原子替换，避免桌面端/网页读到半截 JSON。
+    """
+    with _LOG_CFG_LOCK:
+        try:
+            with open(_APP_CONFIG_PATH, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        general = data.get('General')
+        if not isinstance(general, dict):
+            general = {}
+            data['General'] = general
+        if enabled is not None:
+            general['LogEnabled'] = bool(enabled)
+        if level is not None:
+            general['LogLevel'] = str(level).lower()
+        if max_entries is not None:
+            general['LogMaxEntries'] = int(max_entries)
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix='app_config.', suffix='.tmp',
+                                       dir=str(_APP_CONFIG_PATH.parent))
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=4)
+            os.replace(tmp, str(_APP_CONFIG_PATH))
+            tmp = None
+        finally:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+    return _read_log_config()
 
 
 # ============================================================
@@ -694,6 +776,90 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
         except Exception as e:
             return _error(500, 'save_failed', '保存失败：%s' % e)
         return jsonify({'ok': True, 'font': font, 'message': '字体已切换'})
+
+    # --------------------------------------------------------
+    # 运行日志设置（与桌面端设置页共用 app_config.json）
+    # --------------------------------------------------------
+    @app.route('/api/settings/log')
+    def log_settings():
+        r = _check_token(write=False)
+        if r is not None:
+            return r
+        cfg = _read_log_config()
+        try:
+            import core as _core
+            log_path = _core.get_log_file_path()
+            log_exists = os.path.isfile(log_path)
+            log_size = os.path.getsize(log_path) if log_exists else 0
+        except Exception:
+            log_path, log_exists, log_size = '', False, 0
+        return jsonify({'ok': True, 'enabled': cfg['enabled'],
+                        'level': cfg['level'], 'max_entries': cfg['max_entries'],
+                        'levels': list(_LOG_LEVELS),
+                        'log_path': log_path, 'log_exists': log_exists,
+                        'log_size': log_size})
+
+    @app.route('/api/settings/log', methods=['POST'])
+    def log_settings_set():
+        r = _check_token(write=True)
+        if r is not None:
+            return r
+        body = _json_body()
+        if not body:
+            return _error(400, 'bad_request', '请求体不能为空')
+        enabled = level = max_entries = None
+        if 'enabled' in body:
+            if not isinstance(body['enabled'], bool):
+                return _error(400, 'bad_request', 'enabled 必须是布尔值')
+            enabled = body['enabled']
+        if 'level' in body:
+            v = str(body['level']).lower()
+            if v not in _LOG_LEVELS:
+                return _error(400, 'bad_value',
+                              'level 必须是 %s 之一' % ', '.join(_LOG_LEVELS))
+            level = v
+        if 'max_entries' in body:
+            try:
+                max_entries = int(body['max_entries'])
+                if not (100 <= max_entries <= 200000):
+                    raise ValueError
+            except (TypeError, ValueError):
+                return _error(400, 'bad_value', 'max_entries 必须是 100~200000 的整数')
+        # 写配置（持久化）+ 即时生效（本进程）
+        try:
+            _write_log_config(enabled, level, max_entries)
+        except Exception as e:
+            return _error(500, 'save_failed', '保存失败：%s' % e)
+        try:
+            import core as _core
+            if enabled is not None:
+                _core.set_log_enabled(enabled)
+            if level is not None:
+                _core.set_log_level(level)
+            if max_entries is not None:
+                _core.set_log_max_entries(max_entries)
+        except Exception as e:
+            return _error(500, 'apply_failed', '配置已保存，但即时生效失败：%s' % e)
+        cfg = _read_log_config()
+        return jsonify({'ok': True, 'enabled': cfg['enabled'],
+                        'level': cfg['level'], 'max_entries': cfg['max_entries'],
+                        'message': '日志设置已保存并生效'})
+
+    @app.route('/api/logs/download')
+    def log_download():
+        r = _check_token(write=False)
+        if r is not None:
+            return r
+        try:
+            import core as _core
+            log_path = _core.get_log_file_path()
+        except Exception:
+            log_path = ''
+        if not log_path or not os.path.isfile(log_path):
+            return _error(404, 'no_log', '暂无日志文件（请先开启运行日志）')
+        return send_file(log_path, mimetype='application/json',
+                         as_attachment=True,
+                         download_name='logs.json', conditional=True)
 
     def _set_lan_access(enabled):
         """网页端切换「局域网访问」：写配置并由插件重启服务重新绑定网卡。"""

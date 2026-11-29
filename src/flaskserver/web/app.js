@@ -29,6 +29,12 @@ const authText = $('auth-text');
 const serviceInfoEl = $('service-info');
 const fontSelectEl = $('font-select');
 const fontHintEl = $('font-hint');
+const logSwitchEl = $('log-switch');
+const logStateEl = $('log-state');
+const logLevelEl = $('log-level');
+const logMaxEl = $('log-max');
+const logDownloadEl = $('log-download');
+const logHintEl = $('log-hint');
 const lanSwitchEl = $('lan-switch');
 const lanStateEl = $('lan-state');
 const lanHintEl = $('lan-hint');
@@ -229,6 +235,14 @@ async function api(path, opts) {
   return resp.json();
 }
 
+/** 带密钥的原始请求（用于下载文件：不解析 JSON，直接返回 Response） */
+async function fetchWithToken(path, opts) {
+  const init = Object.assign({}, opts || {});
+  init.headers = Object.assign({ 'X-Auth-Token': getToken() },
+                               (opts && opts.headers) || {});
+  return fetch(path, init);
+}
+
 /* ---------- 仪表盘字体 ----------
    字体偏好存服务端（/api/settings/web），故局域网内手机/别的电脑
    打开即一致，换浏览器也一致；localStorage 只做「下次先按上次的渲染」
@@ -374,6 +388,96 @@ async function onFontChange() {
   } catch (e) {
     toast('字体未能保存到服务端：' + e.message);
     refreshWebSettings();         // 回读服务端真实值，避免下拉与实际不一致
+  }
+}
+
+/* ---------- 运行日志设置 ---------- */
+
+/** 拉取日志设置并渲染（与桌面端设置页共用 app_config.json） */
+async function refreshLogSettings() {
+  let d;
+  try {
+    d = await api('/api/settings/log');
+  } catch (e) {
+    if (logSwitchEl) logSwitchEl.disabled = true;
+    return;
+  }
+  logSettingRemote = true;   // 标记下面程序化赋值不要触发 change 提交
+  if (logSwitchEl) {
+    logSwitchEl.checked = !!d.enabled;
+    logSwitchEl.disabled = false;
+  }
+  if (logStateEl) logStateEl.textContent = d.enabled ? '开启' : '关闭';
+  if (logLevelEl) logLevelEl.value = d.level || 'info';
+  if (logMaxEl) logMaxEl.value = d.max_entries || 5000;
+  logSettingRemote = false;
+  const detailOn = !!d.enabled;
+  if (logLevelEl) logLevelEl.disabled = !detailOn;
+  if (logMaxEl) logMaxEl.disabled = !detailOn;
+  if (logDownloadEl) logDownloadEl.disabled = !d.log_exists;
+  if (logHintEl) {
+    const size = d.log_size ? `（${(d.log_size / 1024).toFixed(1)} KB）` : '';
+    logHintEl.textContent = d.log_exists
+      ? `开关控制是否写入 logs.json${size}；控制台始终显示运行日志`
+      : '暂无 logs.json：开启日志并产生记录后即可下载';
+  }
+}
+
+let logSettingRemote = false;   // 程序化回填时抑制 change 提交
+
+/** 提交日志设置：开关 / 详细度 / 最大条数立即生效并持久化 */
+async function onLogChange(field) {
+  if (logSettingRemote) return;
+  const body = {};
+  if (field === 'switch' && logSwitchEl) body.enabled = logSwitchEl.checked;
+  if (field === 'level' && logLevelEl) body.level = logLevelEl.value;
+  if (field === 'max' && logMaxEl) {
+    const n = parseInt(logMaxEl.value, 10);
+    if (!isFinite(n) || n < 100 || n > 200000) {
+      toast('最大条数须为 100~200000 的整数');
+      refreshLogSettings();
+      return;
+    }
+    body.max_entries = n;
+  }
+  if (!Object.keys(body).length) return;
+  // 开关变化时联动详细度控件可用状态
+  if (field === 'switch' && logSwitchEl) {
+    const on = logSwitchEl.checked;
+    if (logLevelEl) logLevelEl.disabled = !on;
+    if (logMaxEl) logMaxEl.disabled = !on;
+    if (logStateEl) logStateEl.textContent = on ? '开启' : '关闭';
+  }
+  try {
+    const d = await api('/api/settings/log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    toast(d.message || '日志设置已保存');
+    await refreshLogSettings();
+  } catch (e) {
+    toast('日志设置保存失败：' + e.message);
+    refreshLogSettings();
+  }
+}
+
+/** 下载 logs.json（带 token：局域网来源需鉴权） */
+async function onLogDownload() {
+  try {
+    const resp = await fetchWithToken('/api/logs/download');
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'logs.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    toast('下载日志失败：' + e.message);
   }
 }
 
@@ -1939,6 +2043,7 @@ function startPolling() {
   pollingStarted = true;
   refreshOverview();
   refreshWebSettings();          // 字体设置：进桌面后拉一次并填充下拉框
+  refreshLogSettings();          // 运行日志设置：进桌面后拉一次
   startEventStream();            // 实时推送：任一端的修改立即反映到各端
   setInterval(refreshOverview, POLL_OVERVIEW_MS);
   // 局域网/鉴权状态：桌面端改了也要同步过来（比 refreshWebSettings 轻，
@@ -1977,6 +2082,11 @@ function bindEvents() {
   });
   // 外观：字体下拉框（切换即写服务端）
   if (fontSelectEl) fontSelectEl.addEventListener('change', onFontChange);
+  // 运行日志：开关 / 详细度 / 最大条数 / 下载
+  if (logSwitchEl) logSwitchEl.addEventListener('change', () => onLogChange('switch'));
+  if (logLevelEl) logLevelEl.addEventListener('change', () => onLogChange('level'));
+  if (logMaxEl) logMaxEl.addEventListener('change', () => onLogChange('max'));
+  if (logDownloadEl) logDownloadEl.addEventListener('click', onLogDownload);
   // 局域网访问开关（切换即重启服务重新绑定网卡）
   if (lanSwitchEl) lanSwitchEl.addEventListener('change', onLanChange);
   // 登录页

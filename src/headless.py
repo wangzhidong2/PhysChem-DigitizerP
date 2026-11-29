@@ -23,6 +23,7 @@ core_ui，因此在没有图形界面的服务器、Docker、树莓派上也能�
     status                       服务与鉴权状态
     modules                      模块列表（连接/采集/点数）
     collect <key> start|stop     启停采集
+    lan on|off|status            开关局域网访问（重新绑定监听地址）
     token                        显示密钥状态（不回读明文）
     token regen                  重生密钥并打印到终端
     help / quit
@@ -54,6 +55,7 @@ HELP_TEXT = (
     '  status                          服务与鉴权状态\n'
     '  modules                         模块列表（key / 连接 / 采集 / 点数）\n'
     '  collect <key> <start|stop|toggle>  启停采集\n'
+    '  lan on|off|status               开关局域网访问（重新绑定监听地址）\n'
     '  token                           显示密钥状态（不回读明文）\n'
     '  token regen                     重生局域网密钥并打印到终端\n'
     '  help                            显示本帮助\n'
@@ -84,33 +86,149 @@ def _env_tri(name):
 
 
 # ============================================================
+# 服务控制器：管理 Flask 服务的生命周期，支持在线重绑监听地址
+# ============================================================
+
+class ServerController:
+    """持有 registry / app / httpd，提供 start / rebind / stop。
+
+    局域网开关本质是「停掉旧 httpd → 用新的 host/token 重建 app → 重新
+    绑定端口」。端口不变（同一端口重绑），因此 webui 的 lan_url 仍正确。
+    与桌面端插件的 set_lan_access 语义一致。
+    """
+
+    def __init__(self, registry, server_mod, port, enable_auth, enable_cors,
+                 token=''):
+        self.registry = registry
+        self.server_mod = server_mod
+        self.port = port
+        self.enable_auth = enable_auth
+        self.enable_cors = enable_cors
+        self.base_token = token          # 用户设置的持久令牌（可能为空）
+        self.allow_lan = False
+        self.app = None
+        self.httpd = None
+        self._thread = None
+        self._lock = threading.Lock()
+
+    def _make_app(self, allow_lan):
+        """按当前配置重建 app。局域网开且鉴权开但无令牌时自动生成。"""
+        token = self.base_token
+        if allow_lan and self.enable_auth and not token:
+            token = secrets.token_hex(8)
+        if not allow_lan or not self.enable_auth:
+            token = ''
+        app = self.server_mod.build_app(
+            self.registry, token=token, allow_lan=allow_lan,
+            enable_cors=self.enable_cors, app_cfg=None)
+        app._token_regen = self.regen_token
+        app._lan_control = self.set_lan_access   # webui 开关走这里
+        app._port = self.port
+        self.allow_lan = allow_lan
+        self.app = app
+        return app
+
+    def _bind(self, host):
+        from werkzeug.serving import make_server
+        return make_server(host, self.port, self.app, threaded=True)
+
+    def start(self, host):
+        """首次启动：建 app + 绑定 + 后台线程。返回 (ok, msg)。"""
+        with self._lock:
+            self._make_app(self.allow_lan)
+            try:
+                self.httpd = self._bind(host)
+            except Exception as e:
+                return False, '绑定 %s:%d 失败：%s' % (host, self.port, e)
+            self._thread = threading.Thread(
+                target=self.httpd.serve_forever,
+                kwargs={'poll_interval': 0.5}, daemon=True, name='headless-http')
+            self._thread.start()
+            self._host = host
+            return True, 'http://%s:%d' % (
+                '127.0.0.1' if host in ('0.0.0.0', '') else host, self.port)
+
+    def set_lan_access(self, enabled):
+        """开/关局域网：停旧服务 → 重建 app → 重绑 0.0.0.0 / 127.0.0.1。"""
+        if not isinstance(enabled, bool):
+            return False, 'lan_access 必须是布尔值'
+        with self._lock:
+            if enabled == self.allow_lan:
+                return True, '局域网访问已是%s状态' % ('开启' if enabled else '关闭')
+            old = self.httpd
+            old_app = self.app
+            host = '0.0.0.0' if enabled else '127.0.0.1'
+            # 先建新 app（拿新 token），再停旧服务，尽量缩短空窗
+            self._make_app(enabled)
+            try:
+                new_httpd = self._bind(host)
+            except Exception as e:
+                # 回滚：恢复旧 app 与旧监听
+                self.app = old_app
+                self.allow_lan = not enabled
+                return False, '重绑失败：%s' % e
+            try:
+                if old is not None:
+                    old.shutdown()
+            except Exception:
+                pass
+            self.httpd = new_httpd
+            self._thread = threading.Thread(
+                target=new_httpd.serve_forever,
+                kwargs={'poll_interval': 0.5}, daemon=True, name='headless-http')
+            self._thread.start()
+            self._host = host
+            return True, '局域网访问已%s' % ('开启' if enabled else '关闭')
+
+    def stop(self):
+        try:
+            if self.httpd is not None:
+                self.httpd.shutdown()
+        except Exception:
+            pass
+
+    def regen_token(self):
+        """重生令牌：更新 app._token（含重绑后的新 app），打印到终端。"""
+        new = secrets.token_hex(8)
+        if self.app is not None:
+            self.app._token = new
+        ip = self.server_mod.lan_ip() or '<本机IP>'
+        print('[headless] 已重生局域网密钥：%s' % new)
+        if self.allow_lan:
+            print('[headless] 局域网来源访问：http://%s:%d/?token=%s' % (ip, self.port, new))
+        print('[headless] （本机回环仍免密钥，不需要带 token）')
+        return new
+
+
+# ============================================================
 # 交互命令：纯函数，便于测试（不依赖 tty / HTTP）
 # ============================================================
 
 def handle_command(line, ctx):
     """处理一行交互命令，返回 (输出文本, 是否退出)。
 
-    ctx 由 main() 注入：app / registry / host / port / allow_lan / regen。
-    命令直接操作进程内的 registry 与 app，不绕 HTTP。
+    ctx 由 main() 注入：ctl(ServerController) / registry / port。
+    命令直接操作进程内的 controller 与 registry，不绕 HTTP。
     """
     parts = line.strip().split()
     if not parts:
         return '', False
     cmd = parts[0].lower()
-    app = ctx['app']
+    ctl = ctx['ctl']
     registry = ctx['registry']
+    app = ctl.app
 
     if cmd in ('help', '?'):
         return HELP_TEXT, False
 
     if cmd == 'status':
-        scope = 'loopback' if not ctx['allow_lan'] else ('auth' if app._token else 'off')
-        host = ctx['host']
+        scope = 'loopback' if not ctl.allow_lan else ('auth' if app._token else 'off')
+        host = getattr(ctl, '_host', '127.0.0.1')
         shown = '127.0.0.1' if host in ('0.0.0.0', '') else host
         return ('\n'.join((
-            '[status] 服务：运行中  http://%s:%d' % (shown, ctx['port']),
+            '[status] 服务：运行中  http://%s:%d' % (shown, ctl.port),
             '[status] 鉴权档位：%s' % scope,
-            '[status] 局域网访问：%s' % ('开启' if ctx['allow_lan'] else '关闭'),
+            '[status] 局域网访问：%s' % ('开启' if ctl.allow_lan else '关闭'),
             '[status] 模块数：%d' % len(registry.keys()),
         )), False)
 
@@ -146,9 +264,20 @@ def handle_command(line, ctx):
             int(snap.get('total_points') or 0),
             '采集中' if snap.get('collecting') else '未采集')), False
 
+    if cmd == 'lan':
+        sub = parts[1].lower() if len(parts) >= 2 else 'status'
+        if sub == 'status':
+            return ('[lan] 局域网访问：%s（监听 %s）' % (
+                '开启' if ctl.allow_lan else '关闭',
+                '0.0.0.0' if ctl.allow_lan else '127.0.0.1')), False
+        if sub in ('on', 'off'):
+            ok, msg = ctl.set_lan_access(sub == 'on')
+            return '[lan] %s%s' % (msg, '' if ok else '（已回滚）'), False
+        return '用法：lan on|off|status', False
+
     if cmd == 'token':
         if len(parts) >= 2 and parts[1].lower() in ('regen', 'new', 'refresh'):
-            ctx['regen']()
+            ctl.regen_token()
             return '', False
         if not app._token:
             return ('[token] 密钥未启用（本机回环免密钥；局域网鉴权关闭或未监听局域网）', False)
@@ -176,23 +305,26 @@ def _interactive_loop(ctx):
             break
 
 
-def _make_regen(app, port):
-    """重生密钥：更新 app._token、打印到终端（用户要能拿到新密钥）。"""
-    def regen():
-        new = secrets.token_hex(8)
-        app._token = new
-        print('[headless] 已重生局域网密钥：%s' % new)
-        print('[headless] 局域网来源访问：http://<本机IP>:%d/?token=%s' % (port, new))
-        print('[headless] （本机回环仍免密钥，不需要带 token）')
-        return new
-    return regen
+def _print_startup(ctl, base_token):
+    """打印启动信息（含密钥）。"""
+    ip = ctl.server_mod.lan_ip()
+    print('[headless] 内核已加载：%d 个模块' % len(ctl.registry.keys()))
+    print('[headless] 数据接口：http://127.0.0.1:%d' % ctl.port)
+    if ctl.allow_lan and ip:
+        print('[headless] 局域网设备访问：http://%s:%d' % (ip, ctl.port))
+    token = ctl.app._token if ctl.app else ''
+    if token:
+        print('[headless] 局域网访问密钥：%s' % token)
+        print('[headless] 局域网来源需在地址栏带 ?token=<密钥> 或请求头 X-Auth-Token。')
+    else:
+        print('[headless] 本机访问免密钥；局域网鉴权' + (
+            '开启（开启局域网访问时会生成密钥）' if ctl.enable_auth else '未启用'))
 
 
 def main():
     # flask 是必需依赖（主程序里是可选插件，无头模式下它就是核心）
     try:
         import flask  # noqa: F401
-        from werkzeug.serving import make_server
     except ImportError:
         sys.stderr.write(
             '无头模式需要 flask：pip install flask\n'
@@ -219,41 +351,17 @@ def main():
     allow_lan = host not in ('127.0.0.1', 'localhost', '::1')
     enable_auth = _env_bool('PCD_AUTH', True)
     enable_cors = _env_bool('PCD_CORS', False)
+    base_token = os.environ.get('PCD_TOKEN', '').strip()
 
-    # 令牌只约束局域网来源；回环访问永远免密钥。
-    token = os.environ.get('PCD_TOKEN', '').strip()
-    if allow_lan and enable_auth and not token:
-        token = secrets.token_hex(8)
-        sys.stderr.write('[headless] 未设置 PCD_TOKEN，已生成随机局域网密钥：%s\n' % token)
-        sys.stderr.write('[headless] 重启后若想沿用，请设置环境变量 PCD_TOKEN 为上面的值。\n')
-    if not allow_lan or not enable_auth:
-        token = ''
+    ctl = ServerController(registry, server_mod, port, enable_auth,
+                           enable_cors, token=base_token)
+    ok, msg = ctl.start(host)
+    if not ok:
+        sys.stderr.write('[headless] 启动失败：%s\n' % msg)
+        return 4
+    _print_startup(ctl, base_token)
 
-    app = server_mod.build_app(
-        registry, token=token, allow_lan=allow_lan,
-        enable_cors=enable_cors, app_cfg=None)
-
-    regen = _make_regen(app, port)
-    # /api/token/regenerate 路由也走同一个重生函数，终端与 HTTP 行为一致
-    app._token_regen = regen
-
-    lan_ip = server_mod.lan_ip()
-    print('[headless] 内核已加载：%d 个模块' % len(registry.keys()))
-    print('[headless] 数据接口：http://%s:%d' % (
-        '127.0.0.1' if host in ('0.0.0.0', '') else host, port))
-    if allow_lan and lan_ip:
-        print('[headless] 局域网设备访问：http://%s:%d' % (lan_ip, port))
-    if token:
-        print('[headless] 局域网访问密钥：%s' % token)
-        print('[headless] 局域网来源需在地址栏带 ?token=<密钥> 或请求头 X-Auth-Token。')
-    else:
-        print('[headless] 本机访问免密钥；局域网鉴权' + ('开启（请设置 PCD_TOKEN）' if allow_lan else '未启用'))
-
-    httpd = make_server(host, port, app, threaded=True)
-    ctx = {
-        'app': app, 'registry': registry, 'host': host, 'port': port,
-        'allow_lan': allow_lan, 'regen': regen,
-    }
+    ctx = {'ctl': ctl, 'registry': registry, 'port': port}
     interactive = _env_tri('PCD_INTERACTIVE')
     if interactive is None:
         interactive = bool(sys.stdin and sys.stdin.isatty())
@@ -261,20 +369,17 @@ def main():
     code = 0
     try:
         if interactive:
-            thread = threading.Thread(
-                target=httpd.serve_forever, kwargs={'poll_interval': 0.5},
-                daemon=True, name='headless-http')
-            thread.start()
-            print('[headless] HTTP 服务已在后台线程启动。')
             _interactive_loop(ctx)
         else:
+            # 非交互：httpd 由 start() 的后台线程跑；主线程只等待退出信号。
+            # 这样 webui 触发 set_lan_access() 重绑 httpd 时，主线程不受影响。
             print('[headless] 非交互模式（stdin 非终端），仅提供 HTTP 服务。')
             print('[headless] 按 Ctrl+C 退出；设 PCD_INTERACTIVE=1 可强制启用命令控制台。')
-            httpd.serve_forever(poll_interval=0.5)
+            threading.Event().wait()
     except KeyboardInterrupt:
         print('\n[headless] 已退出')
     finally:
-        httpd.shutdown()
+        ctl.stop()
         for key in list(registry.keys()):
             try:
                 registry.get(key).shutdown()
