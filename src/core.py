@@ -972,6 +972,36 @@ class SensorKernel:
     def sensor_command(self, action, params):
         return None
 
+    # ---------------- 网页参数配置 ----------------
+    def parameter_schema(self):
+        """返回可网页编辑的参数描述列表（默认无参数）。
+
+        每项为 dict：scope=module|channel、key、label、type
+        （number/select/boolean/points）、options/min/max/step/unit/hint。
+        """
+        return []
+
+    def parameter_values(self, cid=None):
+        """返回模块级与指定通道级参数当前值。
+
+        统一结构：{'channel_id': int|None, 'values': dict,
+        'channel_values': dict}；无参数时返回 {}。
+        """
+        return {}
+
+    def set_parameter(self, key, value, cid=None):
+        """写入单个网页可编辑参数；子类按需覆盖。"""
+        return {'ok': False, 'error': 'unsupported_parameter',
+                'message': '模块不支持参数: %s' % key}
+
+    @staticmethod
+    def _as_bool(value):
+        """网页布尔参数的安全转换：字符串 'false'/'0'/'off' 不应视为 True。"""
+        if isinstance(value, str):
+            return value.strip().lower() not in (
+                '', '0', 'false', 'no', 'off', 'n')
+        return bool(value)
+
     # ---------------- 事件 ----------------
     def subscribe(self, callback=None, maxsize=1024):
         sub = self._bus.subscribe(maxsize)
@@ -1851,6 +1881,53 @@ class KernelRegistry:
         except Exception as e:
             log.error("KernelRegistry.actions(%s) 失败: %s", key, e)
             return []
+
+    # ---- 网页参数配置 ----
+    def settings(self, key, channel_id=None):
+        """模块参数描述 + 当前值（供网页参数卡渲染）。"""
+        kernel = self.get(key)
+        if kernel is None:
+            return None
+        try:
+            schema = list(kernel.parameter_schema() or [])
+        except Exception as e:
+            log.error("KernelRegistry.settings(%s) schema 失败: %s", key, e)
+            schema = []
+        try:
+            values = dict(kernel.parameter_values(channel_id) or {})
+        except Exception as e:
+            log.error("KernelRegistry.settings(%s) values 失败: %s", key, e)
+            values = {}
+        try:
+            channels = [{'id': ch.id, 'name': ch.name}
+                        for ch in kernel.channels]
+        except Exception:
+            channels = []
+        return {
+            'channels': channels,
+            'channel_id': values.get('channel_id', channel_id),
+            'schema': schema,
+            'values': dict(values.get('values') or {}),
+            'channel_values': dict(values.get('channel_values') or {}),
+        }
+
+    def set_parameter(self, key, pkey, value, channel_id=None):
+        """写入单个模块/通道参数，由内核统一保存并广播事件。"""
+        kernel = self.get(key)
+        if kernel is None:
+            return {'ok': False, 'error': 'module_not_found',
+                    'message': '模块不存在: %s' % key}
+        setter = getattr(kernel, 'set_parameter', None)
+        if not callable(setter):
+            return {'ok': False, 'error': 'unsupported_parameter',
+                    'message': '当前模块不支持在线参数设置'}
+        try:
+            return setter(pkey, value, channel_id)
+        except Exception as e:
+            log.error("KernelRegistry.set_parameter(%s/%s) 失败: %s",
+                      key, pkey, e)
+            return {'ok': False, 'error': 'execution_failed',
+                    'message': '参数写入失败: %s' % e}
 
     # ---- 连接信息（直接读内核通道，不碰控件） ----
     def serial_owners(self):

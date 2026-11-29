@@ -361,3 +361,73 @@ class PhKernel(MultiChannelKernel):
                 mode=params.get('mode'),
                 theoretical_slope_mv=params.get('theoretical_slope_mv'))
         return None
+
+    # ---------------- 网页参数配置 ----------------
+    def parameter_schema(self):
+        return [
+            {'scope': 'channel', 'key': 'calibration_points',
+             'label': '校准点', 'type': 'points',
+             'min_points': 1, 'max_points': 3,
+             'ph_label': 'pH 值', 'adc_label': 'ADC 原始值',
+             'hint': '每行一组（pH 值, ADC）；点数即校准模式（1~3 点）'},
+            {'scope': 'channel', 'key': 'theoretical_slope_mv',
+             'label': '理论斜率', 'type': 'number', 'unit': 'mV/pH',
+             'min': -1000, 'max': 1000, 'step': 1,
+             'hint': '仅单点校准使用；默认 -280，对应 SEN0161 放大板'},
+        ]
+
+    def _param_channel(self, cid=None):
+        if cid is not None:
+            return self.get_channel(cid)
+        return self.channels[0] if self.channels else None
+
+    def parameter_values(self, cid=None):
+        ch = self._param_channel(cid)
+        if ch is None:
+            return {'channel_id': None, 'values': {}, 'channel_values': {}}
+        return {
+            'channel_id': ch.id,
+            'values': {},
+            'channel_values': {
+                'calibration_points': [[float(p[0]), float(p[1])]
+                                       for p in ch.calibration_points],
+                'theoretical_slope_mv': float(ch.theoretical_slope_mv),
+            },
+        }
+
+    def set_parameter(self, key, value, cid=None):
+        ch = self._param_channel(cid)
+        if ch is None:
+            return {'ok': False, 'error': 'channel_not_found',
+                    'message': '通道不存在'}
+        if key == 'calibration_points':
+            if not isinstance(value, list) or not 1 <= len(value) <= 3:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '校准点必须是 1~3 组 [pH, ADC]'}
+            points = []
+            try:
+                for item in value:
+                    if len(item) != 2:
+                        raise ValueError('每组需要 2 个值')
+                    points.append((float(item[0]), float(item[1])))
+            except (TypeError, ValueError) as e:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '校准点格式无效: %s' % e}
+            if any(not 0 <= p[0] <= 14 for p in points):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': 'pH 值必须在 0~14 之间'}
+            return self.set_calibration(ch.id, points)
+        if key == 'theoretical_slope_mv':
+            try:
+                slope = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '理论斜率必须是数字'}
+            if slope == 0:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '理论斜率不能为 0'}
+            return self.set_calibration(
+                ch.id, [tuple(p) for p in ch.calibration_points],
+                theoretical_slope_mv=slope)
+        return {'ok': False, 'error': 'unsupported_parameter',
+                'message': 'pH 不支持参数: %s' % key}

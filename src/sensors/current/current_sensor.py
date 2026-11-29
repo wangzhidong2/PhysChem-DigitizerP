@@ -360,14 +360,6 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
     # ------------------------------------------------------------------
     ADC_BITS_INDEX = {8: 0, 10: 1, 12: 2, 14: 3, 16: 4}
 
-
-    def _write_acs_param(self, attr, value):
-        """把参数改动写入当前选中路（保存由内核负责）。"""
-        ch = self._active_channel_obj()
-        if ch is not None:
-            setattr(ch, attr, value)
-
-
     def _on_active_channel_changed(self, index):
         """「当前连接」切换：把控件值同步为所选路的参数。"""
         self._sync_acs_controls(self._active_channel_obj())
@@ -412,8 +404,9 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
     # ------------------------------------------------------------------
     def on_range_changed(self, index):
         key_map = {0: '5A', 1: '20A', 2: '30A'}
-        self._write_acs_param('acs_range', key_map.get(index, '5A'))
-        self.kernel.notify_change()
+        ch = self._active_channel_obj()
+        if ch is not None:
+            self.kernel.set_parameter('acs_range', key_map.get(index, '5A'), ch.id)
         self.update_range_display()
 
     def on_current_mode_changed(self, index):
@@ -426,33 +419,31 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
 
     def on_adc_bits_changed(self, index):
         bits_map = {0: 8, 1: 10, 2: 12, 3: 14, 4: 16}
-        self._write_acs_param('adc_bits', bits_map.get(index, 12))
-        self.kernel.notify_change()
+        ch = self._active_channel_obj()
+        if ch is not None:
+            self.kernel.set_parameter('adc_bits', bits_map.get(index, 12), ch.id)
         self.update_range_display()
 
     def on_vcc_changed(self, value):
         ch = self._active_channel_obj()
-        self._write_acs_param('vcc', value)
-        # VCC 改变时，若该路未做零点校准则零点电压跟随 VCC/2
-        if ch is not None and not ch.zero_cal_active:
-            ch.v_quiescent = value / 2.0
-            self.vquies_spin.blockSignals(True)
-            self.vquies_spin.setValue(ch.v_quiescent)
-            self.vquies_spin.blockSignals(False)
-            self.update_zero_status_label()
-        self.kernel.notify_change()
+        if ch is not None:
+            # VCC 改变时，未校零路的零点电压由内核跟随 VCC/2
+            self.kernel.set_parameter('vcc', value, ch.id)
+            self._sync_acs_controls(ch)
+        self.update_zero_status_label()
         self.update_range_display()
 
     def on_vquiescent_changed(self, value):
         # 手动改零点电压视为已校准（写入当前选中路）
-        self._write_acs_param('v_quiescent', value)
-        self._write_acs_param('zero_cal_active', True)
+        ch = self._active_channel_obj()
+        if ch is not None:
+            self.kernel.set_parameter('v_quiescent', value, ch.id)
         self.update_zero_status_label()
-        self.kernel.notify_change()
 
     def on_divider_changed(self, value):
-        self._write_acs_param('divider_ratio', value)
-        self.kernel.notify_change()
+        ch = self._active_channel_obj()
+        if ch is not None:
+            self.kernel.set_parameter('divider_ratio', value, ch.id)
         self.update_range_display()
 
     def on_unit_changed(self, index):
@@ -722,6 +713,8 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
             if data.get('cleared'):
                 self._apply_cleared_ui()
             self._sync_module_settings()
+            # 网页端改 ACS712 通道级参数后，桌面参数卡也要跟着刷新
+            self._sync_acs_controls(self._active_channel_obj())
             self.update_zero_status_label()
             self._refresh_live_values()
             self._refresh_summary_text()
