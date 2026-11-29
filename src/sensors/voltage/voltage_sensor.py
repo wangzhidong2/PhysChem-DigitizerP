@@ -340,14 +340,18 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         self.divider_spin.setSingleStep(0.1)
         self.divider_spin.setValue(self.divider_ratio)
         self.divider_spin.setSuffix(" x")
-        # 固定窄宽度：分压比最长 1000.00，无需默认的宽输入框，否则两个
-        # 数字框占掉整行，把后面的「显示单位/去皮」挤换行。FlowLayout 按
-        # sizeHint 排版，故用 _FlowFixedWidth 容器锁定排版宽度
-        self.divider_spin.setFixedWidth(136)
+        # 固定宽度（不能用默认宽输入框，否则两个数字框占掉整行，把后面的
+        # 「显示单位/去皮」挤换行）。FlowLayout 按 sizeHint 排版，故用
+        # FlowFixedWidth 容器锁定排版宽度。
+        # 宽度按最长内容 "1000.00 x" 定：文字区约 84px + 左内边距 8 +
+        # 两个箭头 62 + 间隙/右边距 8 ≈ 162，取 164。此前写 136 时文字区
+        # 只剩 57px，"1.00 x" 会被截断。
+        _spin_w = 164
+        self.divider_spin.setFixedWidth(_spin_w)
         self.divider_spin.setFixedHeight(36)
         self.divider_spin.setToolTip(params_hint_text)
         self.divider_spin.valueChanged.connect(self.on_divider_changed)
-        params_row.addWidget(FlowFixedWidth(self.divider_spin, 136))
+        params_row.addWidget(FlowFixedWidth(self.divider_spin, _spin_w))
 
         amp_label = BodyLabel("放大倍数:")
         amp_label.setToolTip(params_hint_text)
@@ -358,12 +362,12 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         self.amp_spin.setSingleStep(0.1)
         self.amp_spin.setValue(self.amp_ratio)
         self.amp_spin.setSuffix(" x")
-        # 同上：固定窄宽度，避免与分压比一起把参数行撑爆导致换行
-        self.amp_spin.setFixedWidth(136)
+        # 同上：固定宽度，避免与分压比一起把参数行撑爆导致换行
+        self.amp_spin.setFixedWidth(_spin_w)
         self.amp_spin.setFixedHeight(36)
         self.amp_spin.setToolTip(params_hint_text)
         self.amp_spin.valueChanged.connect(self.on_amp_changed)
-        params_row.addWidget(FlowFixedWidth(self.amp_spin, 136))
+        params_row.addWidget(FlowFixedWidth(self.amp_spin, _spin_w))
 
         self.actual_range_label = BodyLabel(f"实际量程: -{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V~+{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V")
         self.actual_range_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
@@ -435,6 +439,19 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
     ADC_BITS_INDEX = {8: 0, 10: 1, 12: 2, 14: 3, 16: 4, 18: 5, 20: 6, 22: 7, 24: 8}
 
 
+    def _write_adc_param(self, attr, value):
+        """把改动写入当前选中路；若为第 1 路同步内核模块级镜像字段。"""
+        ch = self._active_channel_obj()
+        if ch is None and self.channels:
+            ch = self.channels[0]
+        if ch is not None:
+            setattr(ch, attr, value)
+            if self.channels and ch is self.channels[0]:
+                setattr(self.kernel, attr, value)
+        else:
+            setattr(self.kernel, attr, value)  # 无路时（初始化期）写全局默认
+
+
     def _on_active_channel_changed(self, index):
         """「当前连接」切换：把控件值同步为所选路的参数。"""
         self._sync_adc_controls(self._active_channel_obj())
@@ -502,74 +519,81 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
     def on_adc_bits_changed(self, index):
         bits_map = {0: 8, 1: 10, 2: 12, 3: 14, 4: 16, 5: 18, 6: 20, 7: 22, 8: 24}
         ch = self._active_channel_obj()
-        if ch is not None:
-            # 内核负责「切离 16/24 位时关闭 ADS1115/HX711」的联动
-            self.kernel.set_parameter('adc_bits', bits_map.get(index, 12), ch.id)
-            self._sync_adc_controls(ch)
+        self._write_adc_param('adc_bits', bits_map.get(index, 12))
+        # HX711 选项仅 24 位时显示；切到非 24 位时自动取消 HX711 模式
+        src = self._adc_param_source(ch)
+        if src['adc_bits'] != 24 and src['hx711_mode']:
+            self.hx711_check.setChecked(False)   # 触发 on_hx711_mode_changed 写回
+        # ADS1115 选项仅 16 位时显示；切到非 16 位时自动取消 ADS1115 模式
+        if src['adc_bits'] != 16 and src['ads1115_mode']:
+            self.ads1115_check.setChecked(False)
+        self._sync_adc_mode_panels(self._adc_param_source(ch))
+        self.kernel.notify_change()
         self.update_range_display()
 
     def on_divider_changed(self, value):
-        ch = self._active_channel_obj()
-        if ch is not None:
-            self.kernel.set_parameter('divider_ratio', value, ch.id)
+        self._write_adc_param('divider_ratio', value)
+        self.kernel.notify_change()
         self.update_range_display()
 
     def on_amp_changed(self, value):
-        ch = self._active_channel_obj()
-        if ch is not None:
-            self.kernel.set_parameter('amp_ratio', value, ch.id)
+        self._write_adc_param('amp_ratio', value)
+        self.kernel.notify_change()
         self.update_range_display()
 
     def on_hx711_mode_changed(self, checked):
-        """HX711 模式开关：启用后由内核强制 ADC 位数=24"""
+        """HX711 模式开关：启用后强制 ADC 位数=24，并切换至有符号换算"""
         ch = self._active_channel_obj()
-        if ch is not None:
-            self.kernel.set_parameter('hx711_mode', checked, ch.id)
-            self._sync_adc_controls(ch)
+        self._write_adc_param('hx711_mode', checked)
+        self.hx711_avdd_spin.setEnabled(checked)
+        self.hx711_channel_combo.setEnabled(checked)
+        if checked:
+            # 强制切到 24 位选项（触发 on_adc_bits_changed 写回当前路）
+            self.adc_bits_combo.setCurrentIndex(8)
+            self._write_adc_param('adc_bits', 24)
+        self._sync_adc_mode_panels(self._adc_param_source(ch))
+        self.kernel.notify_change()
         self.update_range_display()
 
     def on_hx711_avdd_changed(self, value):
-        ch = self._active_channel_obj()
-        if ch is not None:
-            self.kernel.set_parameter('hx711_avdd', value, ch.id)
+        self._write_adc_param('hx711_avdd', value)
+        self.kernel.notify_change()
         self.update_range_display()
 
     def on_hx711_channel_changed(self, index):
-        ch = self._active_channel_obj()
-        if ch is not None:
-            self.kernel.set_parameter(
-                'hx711_channel', 'B' if index == 0 else 'A', ch.id)
+        self._write_adc_param('hx711_channel', 'B' if index == 0 else 'A')
+        self.kernel.notify_change()
         self.update_range_display()
 
     def on_ads1115_mode_changed(self, checked):
-        """ADS1115 模式开关：启用后由内核强制 ADC 位数=16"""
+        """ADS1115 模式开关：启用后强制 ADC 位数=16"""
         ch = self._active_channel_obj()
-        if ch is not None:
-            self.kernel.set_parameter('ads1115_mode', checked, ch.id)
-            self._sync_adc_controls(ch)
+        self._write_adc_param('ads1115_mode', checked)
+        self.ads1115_pga_combo.setEnabled(checked)
+        self.ads1115_channel_combo.setEnabled(checked)
+        if checked:
+            self.adc_bits_combo.setCurrentIndex(4)  # 16 位（触发 on_adc_bits_changed 写回）
+        self._sync_adc_mode_panels(self._adc_param_source(ch))
+        self.kernel.notify_change()
         self.update_range_display()
 
     def on_ads1115_pga_changed(self, index):
         """切换 ADS1115 PGA 量程"""
-        ch = self._active_channel_obj()
-        if ch is not None:
-            self.kernel.set_parameter(
-                'ads1115_pga', self.ads1115_pga_combo.itemText(index), ch.id)
+        self._write_adc_param('ads1115_pga', self.ads1115_pga_combo.itemText(index))
+        self.kernel.notify_change()
         self.update_range_display()
 
     def on_ads1115_channel_changed(self, index):
         """切换 ADS1115 输入通道（MUX）"""
-        ch = self._active_channel_obj()
-        if ch is not None:
-            self.kernel.set_parameter(
-                'ads1115_channel',
-                self.ads1115_channel_combo.itemText(index), ch.id)
+        self._write_adc_param('ads1115_channel', self.ads1115_channel_combo.itemText(index))
+        self.kernel.notify_change()
         self.update_range_display()
 
     def on_unit_changed(self, index):
         """切换显示单位：kV / V / mV。内部数据不变，仅刷新显示"""
         unit_map = {0: 'kV', 1: 'V', 2: 'mV'}
-        self.kernel.set_unit(unit_map.get(index, 'V'))
+        self.current_unit = unit_map.get(index, 'V')
+        self.kernel.notify_change()
         # 刷新实时数据/统计/图表的显示
         self.update_stats()
         self.update_chart()
