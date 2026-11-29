@@ -235,6 +235,18 @@ class VoltageKernel(MultiChannelKernel):
         """伏特 → 当前单位"""
         return voltage_v * UNIT_FACTORS.get(self.current_unit, 1.0)
 
+    def set_unit(self, unit):
+        """切换显示单位（kV / V / mV）。内部数据不变，只影响显示与 CSV 表头。"""
+        unit = str(unit or '').strip()
+        if unit not in UNIT_FACTORS:
+            return {'ok': False, 'error': 'bad_unit',
+                    'message': '显示单位只能是 kV / V / mV'}
+        self.current_unit = unit
+        self.save_config()
+        self._publish(EVENT_CHANNELS_CHANGED)
+        return {'ok': True, 'message': f'显示单位已切换为 {unit}',
+                'unit': unit}
+
     def format_voltage(self, voltage_v):
         """格式化显示：根据数量级自动选小数位"""
         v = self.to_current_unit(voltage_v)

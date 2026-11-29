@@ -998,6 +998,18 @@ class SensorKernel:
         return {'ok': False, 'error': 'unsupported_parameter',
                 'message': '该模块不支持在线参数设置: %s' % pkey}
 
+    @staticmethod
+    def _as_bool(value):
+        """网页布尔参数的安全转换。
+
+        注意字符串 'false'/'0'/'off'/'no' 都算 False —— 直接用 bool()
+        会把任何非空字符串当成 True，网页端传来的 "false" 就会被误判为启用。
+        """
+        if isinstance(value, str):
+            return value.strip().lower() not in (
+                '', '0', 'false', 'no', 'off', 'n')
+        return bool(value)
+
     # ---------------- 事件 ----------------
     def subscribe(self, callback=None, maxsize=1024):
         sub = self._bus.subscribe(maxsize)
