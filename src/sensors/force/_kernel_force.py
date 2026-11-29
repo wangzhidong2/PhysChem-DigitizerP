@@ -516,3 +516,105 @@ class ForceKernel(MultiChannelKernel):
             ch = self._channel_from_params(params)
             return self.calib_cancel(ch.id if ch is not None else None)
         return None
+
+    def _param_channel(self, cid=None):
+        if cid is not None:
+            return self.get_channel(cid)
+        return self.channels[0] if self.channels else None
+
+    def _save_param_channel(self, cid, **fields):
+        ch = self.get_channel(cid)
+        if ch is None:
+            return {'ok': False, 'error': 'channel_not_found',
+                    'message': '通道不存在'}
+        for k, v in fields.items():
+            setattr(ch, k, v)
+        if self.channels and ch is self.channels[0]:
+            self._sync_first_channel()
+        self.save_config()
+        self._publish(EVENT_CHANNELS_CHANGED, cid)
+        return {'ok': True, 'message': f'{ch.name} 参数已更新'}
+
+    def parameter_schema(self):
+        return [
+            {'scope': 'module', 'key': 'unit', 'label': '显示单位',
+             'type': 'select',
+             'options': [{'value': 'g', 'label': '克 (g)'},
+                         {'value': 'kg', 'label': '千克 (kg)'},
+                         {'value': 'N', 'label': '牛顿 (N)'}]},
+            {'scope': 'module', 'key': 'cal_known_weight',
+             'label': '校准砝码', 'type': 'number', 'unit': 'g',
+             'min': 0.1, 'max': 100000, 'step': 1,
+             'hint': '桌面端执行两点标定时使用的已知质量'},
+            {'scope': 'channel', 'key': 'offset', 'label': '去皮零点',
+             'type': 'number', 'step': 1,
+             'hint': 'HX711 原始计数零点；去皮按钮会自动取最近 10 点均值'},
+            {'scope': 'channel', 'key': 'scale', 'label': '标定比例',
+             'type': 'number', 'unit': '克/计数',
+             'min': 0.0000001, 'step': 0.000001,
+             'hint': '克值 =（原始计数 − 零点）× 该比例'},
+            {'scope': 'channel', 'key': 'calibrated', 'label': '已校准',
+             'type': 'boolean',
+             'hint': '未校准时显示原始 ADC 值，不按比例换算'},
+        ]
+
+    def parameter_values(self, cid=None):
+        ch = self._param_channel(cid)
+        return {
+            'channel_id': ch.id if ch is not None else None,
+            'values': {
+                'unit': self.current_unit,
+                'cal_known_weight': float(self.cal_known_weight),
+            },
+            'channel_values': ({} if ch is None else {
+                'offset': float(ch.offset),
+                'scale': float(ch.scale),
+                'calibrated': bool(ch.calibrated),
+            }),
+        }
+
+    def set_parameter(self, key, value, cid=None):
+        if key == 'unit':
+            return self.set_unit(str(value).strip())
+        if key == 'cal_known_weight':
+            try:
+                grams = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '砝码质量必须是数字'}
+            if grams <= 0:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '砝码质量必须大于 0'}
+            self.cal_known_weight = grams
+            self.save_config()
+            self._publish(EVENT_CHANNELS_CHANGED)
+            return {'ok': True, 'message': f'校准砝码已设为 {grams:g}g'}
+        ch = self._param_channel(cid)
+        if ch is None:
+            return {'ok': False, 'error': 'channel_not_found',
+                    'message': '通道不存在'}
+        if key == 'offset':
+            try:
+                offset = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '零点必须是数字'}
+            return self._save_param_channel(ch.id, offset=offset)
+        if key == 'scale':
+            try:
+                scale = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '标定比例必须是数字'}
+            if scale <= 0:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '标定比例必须大于 0'}
+            return self._save_param_channel(ch.id, scale=scale)
+        if key == 'calibrated':
+            calibrated = self._as_bool(value)
+            if calibrated and not ch.scale:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '标定比例无效，请先完成标定'}
+            return self._save_param_channel(ch.id, calibrated=calibrated)
+        return {'ok': False, 'error': 'unsupported_parameter',
+                'message': '力传感器不支持参数: %s' % key}

@@ -608,7 +608,7 @@ function loadRailState(key) {
     const raw = localStorage.getItem(RAIL_KEY_PREFIX + key);
     if (raw === null) return { open: true, view: 'ops' };   // 默认展开「操作」
     const d = JSON.parse(raw);
-    const view = ['ops', 'channels', 'params'].includes(d.view) ? d.view : 'ops';
+    const view = ['ops', 'params'].includes(d.view) ? d.view : 'ops';
     return { open: d.open !== false, view };
   } catch (e) {
     return { open: true, view: 'ops' };
@@ -630,7 +630,7 @@ function applyRailState(w) {
   side.classList.toggle('collapsed', !w.rail.open);
   if (splitter) splitter.classList.toggle('collapsed', !w.rail.open);
   // 只显示当前视图对应的卡
-  ['ops', 'channels', 'params'].forEach((name) => {
+  ['ops', 'params'].forEach((name) => {
     const card = w.els.cards && w.els.cards[name];
     if (!card) return;
     const show = w.rail.open && w.rail.view === name;
@@ -699,8 +699,7 @@ function createWindow(key) {
   const rail = el('div', 'window-rail');
   const railBtns = {};
   [['ops', '操作与状态', RAIL_ICONS.ops],
-   ['channels', '通道', RAIL_ICONS.channels],
-   ['params', '参数设置', RAIL_ICONS.params]].forEach(([name, label, svg]) => {
+   ['params', '通道与参数', RAIL_ICONS.params]].forEach(([name, label, svg]) => {
     const btn = el('button', 'rail-btn');
     btn.type = 'button';
     btn.dataset.card = name;
@@ -748,7 +747,7 @@ function createWindow(key) {
   const toolbar = el('div', 'win-toolbar');
   opsCard.body.appendChild(toolbar);
 
-  // 通道卡：每路独立的模式/端口/采样频率/连接/删除
+  // 通道区：每路独立的模式/端口/采样频率/连接/删除
   const channelsBox = el('div', 'win-conn win-channels');
   const channelList = el('div', 'channel-list');
   const addChannelBtn = el('button', 'conn-apply', '+ 新增通道');
@@ -757,20 +756,27 @@ function createWindow(key) {
   channelsBox.appendChild(el('span', 'conn-label', '通道'));
   channelsBox.appendChild(addChannelBtn);
   channelsBox.appendChild(channelList);
-  const channelsCard = makeCard('channels', '通道');
-  channelsCard.body.appendChild(channelsBox);
 
-  // 参数卡：模块级 + 当前通道级参数（按内核 schema 动态渲染）
-  const paramsCard = makeCard('params', '参数设置');
+  // 「通道与参数」卡：上半是通道列表，下半是参数表单
+  // （原「通道」「参数设置」两张卡合并——参数总是作用于某一路，
+  //   分开放反而要在两处来回找，合并后一眼看全）
+  const paramsCard = makeCard('params', '通道与参数');
+  const channelsSection = el('div', 'param-section param-section-channels');
+  channelsSection.appendChild(channelsBox);
+  paramsCard.body.appendChild(channelsSection);
+
+  const paramsSection = el('div', 'param-section param-section-values');
+  paramsSection.appendChild(el('div', 'param-section-title', '参数'));
   const paramsBody = el('div', 'param-body');
-  paramsBody.appendChild(el('div', 'panel-hint', '展开参数卡后读取模块参数'));
-  paramsCard.body.appendChild(paramsBody);
+  paramsBody.appendChild(el('div', 'panel-hint', '展开后读取模块参数'));
+  paramsSection.appendChild(paramsBody);
   const params = el('pre', 'win-params', '读取中…');
-  paramsCard.body.appendChild(params);
+  paramsSection.appendChild(params);
   const paramsStatus = el('div', 'param-status');
-  paramsCard.body.appendChild(paramsStatus);
+  paramsSection.appendChild(paramsStatus);
+  paramsCard.body.appendChild(paramsSection);
 
-  // ---- 左参数栏（三张卡竖向堆叠）+ 拖拽分隔线 + 右图表 ----
+  // ---- 左参数栏 + 拖拽分隔线 + 右图表 ----
   const sidebar = el('div', 'win-sidebar');
   const splitter = el('div', 'win-splitter');
   splitter.title = '拖动调整参数栏宽度';
@@ -778,7 +784,7 @@ function createWindow(key) {
   const chartEl = el('div', 'win-chart');
   mainPane.appendChild(chartEl);
 
-  sidebar.append(opsCard.el, channelsCard.el, paramsCard.el);
+  sidebar.append(opsCard.el, paramsCard.el);
   content.append(sidebar, splitter, mainPane);
   body.appendChild(content);
   node.appendChild(body);
@@ -794,7 +800,7 @@ function createWindow(key) {
     els: {
       title, state: title.querySelector('.win-state'), stats: statsMap, toolbar, chart: chartEl, params,
       rail: railBtns,
-      cards: { ops: opsCard, channels: channelsCard, params: paramsCard },
+      cards: { ops: opsCard, params: paramsCard },
       paramsBody, paramsStatus,
       max: btnMax,
       channels: { box: channelsBox, list: channelList, add: addChannelBtn },

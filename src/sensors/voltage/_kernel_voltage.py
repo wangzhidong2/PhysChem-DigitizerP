@@ -394,3 +394,180 @@ class VoltageKernel(MultiChannelKernel):
             cid = params.get('channel_id', params.get('cid'))
             return self.tare_now(cid)
         return None
+
+    def _param_channel(self, cid=None):
+        if cid is not None:
+            return self.get_channel(cid)
+        return self.channels[0] if self.channels else None
+
+    def _save_param_channel(self, cid, **fields):
+        ch = self.get_channel(cid)
+        if ch is None:
+            return {'ok': False, 'error': 'channel_not_found',
+                    'message': '通道不存在'}
+        for k, v in fields.items():
+            setattr(ch, k, v)
+        if self.channels and ch is self.channels[0]:
+            self.mirror_first_channel(*fields.keys())
+        self.save_config()
+        self._publish(EVENT_CHANNELS_CHANGED, cid)
+        return {'ok': True, 'message': f'{ch.name} ADC 参数已更新'}
+
+    def parameter_schema(self):
+        return [
+            {'scope': 'module', 'key': 'current_unit', 'label': '显示单位',
+             'type': 'select',
+             'options': [{'value': 'kV', 'label': '千伏 (kV)'},
+                         {'value': 'V', 'label': '伏 (V)'},
+                         {'value': 'mV', 'label': '毫伏 (mV)'}]},
+            {'scope': 'channel', 'key': 'adc_bits', 'label': 'ADC 位数',
+             'type': 'select',
+             'options': [{'value': str(k), 'label': f'{k} 位'}
+                         for k in sorted(ADC_BITS_OPTIONS)],
+             'hint': '切离 16 / 24 位会自动关闭 ADS1115 / HX711 模式'},
+            {'scope': 'channel', 'key': 'divider_ratio', 'label': '分压比',
+             'type': 'number', 'min': 0.001, 'max': 1000, 'step': 0.001},
+            {'scope': 'channel', 'key': 'amp_ratio', 'label': '放大倍数',
+             'type': 'number', 'min': 0.001, 'max': 1000, 'step': 0.001},
+            {'scope': 'channel', 'key': 'hx711_mode', 'label': 'HX711 模式',
+             'type': 'boolean',
+             'hint': '启用后强制 ADC 位数=24，使用有符号换算'},
+            {'scope': 'channel', 'key': 'hx711_avdd', 'label': 'HX711 AVDD',
+             'type': 'number', 'unit': 'V', 'min': 0.1, 'max': 30,
+             'step': 0.1},
+            {'scope': 'channel', 'key': 'hx711_channel', 'label': 'HX711 通道',
+             'type': 'select',
+             'options': [{'value': 'B', 'label': 'B（增益 32）'},
+                         {'value': 'A', 'label': 'A（增益 128）'}]},
+            {'scope': 'channel', 'key': 'ads1115_mode', 'label': 'ADS1115 模式',
+             'type': 'boolean', 'hint': '启用后强制 ADC 位数=16'},
+            {'scope': 'channel', 'key': 'ads1115_pga', 'label': 'ADS1115 PGA',
+             'type': 'select',
+             'options': [{'value': k, 'label': k}
+                         for k in ADS1115_PGA_RANGES]},
+            {'scope': 'channel', 'key': 'ads1115_channel',
+             'label': 'ADS1115 通道', 'type': 'select',
+             'options': [{'value': k, 'label': k}
+                         for k in ADS1115_CHANNELS]},
+            {'scope': 'channel', 'key': 'tare_offset_v', 'label': '去皮零点',
+             'type': 'number', 'unit': 'V', 'step': 0.000001},
+            {'scope': 'channel', 'key': 'tare_active', 'label': '启用去皮',
+             'type': 'boolean'},
+        ]
+
+    def parameter_values(self, cid=None):
+        ch = self._param_channel(cid)
+        return {
+            'channel_id': ch.id if ch is not None else None,
+            'values': {'current_unit': self.current_unit},
+            'channel_values': ({} if ch is None else {
+                'adc_bits': int(ch.adc_bits),
+                'divider_ratio': float(ch.divider_ratio),
+                'amp_ratio': float(ch.amp_ratio),
+                'hx711_mode': bool(ch.hx711_mode),
+                'hx711_avdd': float(ch.hx711_avdd),
+                'hx711_channel': ch.hx711_channel,
+                'ads1115_mode': bool(ch.ads1115_mode),
+                'ads1115_pga': ch.ads1115_pga,
+                'ads1115_channel': ch.ads1115_channel,
+                'tare_offset_v': float(ch.tare_offset_v),
+                'tare_active': bool(ch.tare_active),
+            }),
+        }
+
+    def set_parameter(self, key, value, cid=None):
+        if key == 'current_unit':
+            return self.set_unit(value)
+        ch = self._param_channel(cid)
+        if ch is None:
+            return {'ok': False, 'error': 'channel_not_found',
+                    'message': '通道不存在'}
+        if key == 'adc_bits':
+            try:
+                bits = int(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': 'ADC 位数必须是整数'}
+            if bits not in ADC_BITS_OPTIONS:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '不支持的 ADC 位数: %s' % bits}
+            fields = {'adc_bits': bits}
+            if bits != 24:
+                fields['hx711_mode'] = False
+            if bits != 16:
+                fields['ads1115_mode'] = False
+            return self._save_param_channel(ch.id, **fields)
+        if key == 'divider_ratio':
+            try:
+                ratio = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '分压比必须是数字'}
+            if ratio <= 0:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '分压比必须大于 0'}
+            return self._save_param_channel(ch.id, divider_ratio=ratio)
+        if key == 'amp_ratio':
+            try:
+                ratio = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '放大倍数必须是数字'}
+            if ratio <= 0:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '放大倍数必须大于 0'}
+            return self._save_param_channel(ch.id, amp_ratio=ratio)
+        if key == 'hx711_mode':
+            enabled = self._as_bool(value)
+            fields = {'hx711_mode': enabled}
+            if enabled:
+                fields['adc_bits'] = 24
+                fields['ads1115_mode'] = False
+            return self._save_param_channel(ch.id, **fields)
+        if key == 'hx711_avdd':
+            try:
+                avdd = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': 'HX711 AVDD 必须是数字'}
+            if avdd <= 0:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': 'HX711 AVDD 必须大于 0'}
+            return self._save_param_channel(ch.id, hx711_avdd=avdd)
+        if key == 'hx711_channel':
+            ch_name = str(value).strip().upper()
+            if ch_name not in ('A', 'B'):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': 'HX711 通道只能是 A / B'}
+            return self._save_param_channel(ch.id, hx711_channel=ch_name)
+        if key == 'ads1115_mode':
+            enabled = self._as_bool(value)
+            fields = {'ads1115_mode': enabled}
+            if enabled:
+                fields['adc_bits'] = 16
+                fields['hx711_mode'] = False
+            return self._save_param_channel(ch.id, **fields)
+        if key == 'ads1115_pga':
+            pga = str(value).strip()
+            if pga not in ADS1115_PGA_RANGES:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '不支持的 PGA 量程: %s' % pga}
+            return self._save_param_channel(ch.id, ads1115_pga=pga)
+        if key == 'ads1115_channel':
+            mux = str(value).strip()
+            if mux not in ADS1115_CHANNELS:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '不支持的 ADS1115 通道: %s' % mux}
+            return self._save_param_channel(ch.id, ads1115_channel=mux)
+        if key == 'tare_offset_v':
+            try:
+                offset = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '去皮零点必须是数字'}
+            return self._save_param_channel(ch.id, tare_offset_v=offset)
+        if key == 'tare_active':
+            return self._save_param_channel(
+                ch.id, tare_active=self._as_bool(value))
+        return {'ok': False, 'error': 'unsupported_parameter',
+                'message': '电压传感器不支持参数: %s' % key}
