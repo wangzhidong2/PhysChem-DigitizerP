@@ -728,6 +728,19 @@ body {
 }
 .param-point { width: 100px; }
 
+.param-point-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.param-point-col { width: 100px; flex: 0 0 100px; }
+.param-point-col-op { width: auto; flex: 1; }
+
+/* 保存中锁定整张参数表单，避免并发修改 */
+.param-body.saving { opacity: 0.65; pointer-events: none; }
+
 .param-points-box .conn-mini,
 .param-points-box .conn-apply {
   padding: 4px 10px;
@@ -747,6 +760,16 @@ body {
 .param-points-box .conn-mini:hover {
   border-color: var(--accent-color);
   color: var(--accent-color);
+}
+
+.param-points-box .conn-mini:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.param-points-box .conn-mini:disabled:hover {
+  border-color: var(--input-border);
+  color: var(--text-color);
 }
 
 .param-points-box .conn-apply {

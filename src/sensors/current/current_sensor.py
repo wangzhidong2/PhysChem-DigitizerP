@@ -713,8 +713,12 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
             if data.get('cleared'):
                 self._apply_cleared_ui()
             self._sync_module_settings()
-            # 网页端改 ACS712 通道级参数后，桌面参数卡也要跟着刷新
-            self._sync_acs_controls(self._active_channel_obj())
+            # 网页端增删通道时刷新「当前连接」下拉；改通道参数时同步控件
+            combo = getattr(self, '_active_channel_combo', None)
+            if combo is None or combo.count() != len(self.channels):
+                self._refresh_active_channel_combo()
+            else:
+                self._sync_acs_controls(self._active_channel_obj())
             self.update_zero_status_label()
             self._refresh_live_values()
             self._refresh_summary_text()

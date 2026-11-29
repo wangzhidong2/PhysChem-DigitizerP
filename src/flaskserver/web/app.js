@@ -507,6 +507,31 @@ const RAIL_ICONS = {
     + '</svg>'),
 };
 
+/* 卡片展开状态按模块记忆，刷新/重开窗口后保持 */
+function loadCardState(key) {
+  const defaults = { ops: true, channels: true, params: false };
+  try {
+    const raw = localStorage.getItem('pcd.cards.' + key);
+    if (!raw) return defaults;
+    const saved = JSON.parse(raw) || {};
+    return {
+      ops: saved.ops !== false,
+      channels: saved.channels !== false,
+      params: saved.params === true,
+    };
+  } catch (e) {
+    return defaults;
+  }
+}
+
+function saveCardState(w) {
+  try {
+    localStorage.setItem('pcd.cards.' + w.key, JSON.stringify(w.cards));
+  } catch (e) {
+    /* 隐私模式或存储已满时忽略 */
+  }
+}
+
 /* 活动栏入口 → 卡片开合；卡片收起后从主区移除，入口图标常驻 */
 function setCardOpen(w, name, open) {
   const card = w.els.cards && w.els.cards[name];
@@ -515,6 +540,7 @@ function setCardOpen(w, name, open) {
   card.el.classList.toggle('collapsed', !w.cards[name]);
   const btn = w.els.rail && w.els.rail[name];
   if (btn) btn.classList.toggle('active', w.cards[name]);
+  saveCardState(w);
   if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 220);
 }
 
@@ -638,7 +664,7 @@ function createWindow(key) {
     key, el: node, chart: null, busy: false, busyCmd: false,
     settings: null, currentCid: null, settingsBusy: false,
     paramBusy: false, settingsAt: 0,
-    cards: { ops: true, channels: true, params: false },
+    cards: loadCardState(key),
     state: { minimized: false, maximized: false },
     els: {
       title, state: title.querySelector('.win-state'), stats: statsMap, toolbar, chart: chartEl, params,
@@ -658,10 +684,11 @@ function createWindow(key) {
   btnMax.addEventListener('click', () => toggleMaximize(w));
   btnClose.addEventListener('click', () => closeWindow(w));
   node.addEventListener('pointerdown', () => focusWindow(w), true);
-  // 默认展开操作与通道；参数卡收起，需要时从左侧活动栏重新打开
-  setCardOpen(w, 'ops', true);
-  setCardOpen(w, 'channels', true);
-  setCardOpen(w, 'params', false);
+  // 恢复上次的卡片展开状态；参数卡若上次展开则立即读取
+  setCardOpen(w, 'ops', w.cards.ops);
+  setCardOpen(w, 'channels', w.cards.channels);
+  setCardOpen(w, 'params', w.cards.params);
+  if (w.cards.params) loadSettings(w, w.currentCid);
   makeDraggable(w, bar);
   return w;
 }
@@ -886,9 +913,15 @@ function buildPointsEditor(w, field, points) {
   const list = el('div', 'param-points');
   const add = el('button', 'conn-mini', '＋ 添加点');
   add.type = 'button';
+  const reset = el('button', 'conn-mini', '载入默认');
+  reset.type = 'button';
   const apply = el('button', 'conn-apply', '应用校准');
   apply.type = 'button';
   const rows = Array.isArray(points) ? points : [];
+
+  const syncAddState = () => {
+    add.disabled = list.querySelectorAll('.param-point-row').length >= max;
+  };
 
   const addRow = (p) => {
     if (list.querySelectorAll('.param-point-row').length >= max) {
@@ -909,18 +942,39 @@ function buildPointsEditor(w, field, points) {
     if (p) { ph.value = String(p[0]); adc.value = String(p[1]); }
     const del = el('button', 'conn-mini danger', '删除');
     del.type = 'button';
-    del.addEventListener('click', () => r.remove());
+    del.addEventListener('click', () => {
+      r.remove();
+      syncAddState();
+    });
     r.append(ph, adc, del);
     r._ph = ph;
     r._adc = adc;
     list.appendChild(r);
+    syncAddState();
   };
 
-  head.append(add, apply);
+  head.appendChild(add);
+  if (Array.isArray(field.default_points) && field.default_points.length) {
+    head.appendChild(reset);
+  }
+  head.appendChild(apply);
   box.appendChild(head);
+
+  const cols = el('div', 'param-point-head');
+  cols.append(
+    el('span', 'param-point-col', field.ph_label || 'pH 值'),
+    el('span', 'param-point-col', field.adc_label || 'ADC 原始值'),
+    el('span', 'param-point-col param-point-col-op', '操作'));
+  box.appendChild(cols);
   box.appendChild(list);
   rows.slice(0, max).forEach(addRow);
+
   add.addEventListener('click', () => addRow(null));
+  reset.addEventListener('click', () => {
+    list.innerHTML = '';
+    (field.default_points || []).slice(0, max).forEach(addRow);
+    syncAddState();
+  });
   apply.addEventListener('click', () => {
     const vals = [];
     list.querySelectorAll('.param-point-row').forEach((r) => {
@@ -934,6 +988,7 @@ function buildPointsEditor(w, field, points) {
     }
     saveParam(w, field, vals, apply);
   });
+  syncAddState();
   return box;
 }
 
@@ -999,6 +1054,7 @@ async function saveParam(w, field, value, ctrl) {
   if (w.paramBusy) return;
   w.paramBusy = true;
   if (ctrl) ctrl.disabled = true;
+  if (w.els.paramsBody) w.els.paramsBody.classList.add('saving');
   setParamStatus(w, '保存中…');
   const payload = { key: field.key, value };
   if (field.scope === 'channel' && w.currentCid !== null &&
@@ -1028,6 +1084,7 @@ async function saveParam(w, field, value, ctrl) {
     await loadSettings(w, w.currentCid);
   } finally {
     w.paramBusy = false;
+    if (w.els.paramsBody) w.els.paramsBody.classList.remove('saving');
     if (ctrl && ctrl.isConnected) ctrl.disabled = false;
   }
 }

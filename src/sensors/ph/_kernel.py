@@ -369,6 +369,8 @@ class PhKernel(MultiChannelKernel):
              'label': '校准点', 'type': 'points',
              'min_points': 1, 'max_points': 3,
              'ph_label': 'pH 值', 'adc_label': 'ADC 原始值',
+             'default_points': [[float(p[0]), float(p[1])]
+                                for p in DEFAULT_CALIBRATION_POINTS],
              'hint': '每行一组（pH 值, ADC）；点数即校准模式（1~3 点）'},
             {'scope': 'channel', 'key': 'theoretical_slope_mv',
              'label': '理论斜率', 'type': 'number', 'unit': 'mV/pH',
