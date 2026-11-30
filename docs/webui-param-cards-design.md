@@ -140,6 +140,7 @@ def _as_bool(value):                 # 网页布尔值安全转换
 | 电压 | channel | `tare_offset_v` | number | 去皮零点（V） |
 | 电压 | channel | `tare_active` | boolean | 是否启用去皮 |
 | 超声速度 | module | `window_size` | number | 速度采样窗口点数 |
+| 温度 | channel | `offset_c` | number | 温度偏移（℃），范围 -10~10；显示值 = 传感器读数 + 偏移 |
 | 超声位移 | — | — | — | 无专属参数 |
 
 ### 4.3 写入规则

@@ -16,6 +16,10 @@ src/sensors/
 ├── ph/
 │   ├── ph_sensor.py
 │   └── ph_esp32/ph_esp32.ino                # ESP32-S3 固件
+├── temperature/
+│   ├── temperature_sensor.py
+│   ├── _kernel_temperature.py
+│   └── ds18b20_esp32/ds18b20_esp32.ino      # ESP32-S3 固件（DS18B20）
 ├── force/
 │   ├── force_sensor.py
 │   ├── force/force.ino                      # ESP32-S3 固件
@@ -48,6 +52,7 @@ src/sensors/
 | 超声波位移 | HC-SR04 | ESP32 / ESP8266 / ESP32-S3 | `ultrasonic_displacement.py` |
 | 超声波速度 | HC-SR04 | （共享上述固件） | `ultrasonic_velocity.py` |
 | pH | SEN0161 | ESP32-S3 | `ph_sensor.py` |
+| 温度 | DS18B20 | ESP32-S3 | `temperature_sensor.py` |
 | 力/质量 | HX711 | ESP32-S3 | `force_sensor.py` |
 | 电压 | ESP32 内置 ADC / HX711 / ADS1115 | ESP32-S3 | `voltage_sensor.py` |
 | 电流 | ACS712 | ESP32-S3 | `current_sensor.py` |

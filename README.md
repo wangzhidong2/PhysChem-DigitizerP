@@ -238,6 +238,7 @@ xvfb-run -a python ./src/main.py
 | 超声波位移 | HC-SR04 | ESP32 / ESP8266 / ESP32-S3 | 物理 |[使用说明](src/sensors/ultrasonic/README.md) |
 | 超声波速度 | HC-SR04 | （共享上述固件） | 物理 | [使用说明](src/sensors/ultrasonic/README.md) |
 | pH 传感器 | SEN0161 | ESP32-S3 | 化学 | [使用说明](src/sensors/ph/README.md) |
+| 温度传感器 | DS18B20 | ESP32-S3 | 物理 | [使用说明](src/sensors/temperature/README.md) |
 | 力/质量传感器 | HX711 | ESP32-S3 | 物理 | [使用说明](src/sensors/force/README.md) |
 | 电压传感器 | ESP32 ADC / HX711等AD转换模块 | ESP32-S3 | 物理 |  [使用说明](src/sensors/voltage/README.md) |
 | 电流传感器 | ACS712 | ESP32-S3 | 物理 |  [使用说明](src/sensors/current/README.md) |
@@ -615,7 +616,7 @@ claude mcp add physchem \
 | Agent 在另一台电脑 | `http` | `http://<桌面端IP>:8765` | 必填（局域网读也要） |
 | 没有桌面端（服务器/CI） | `local` | 不填 | 不填 |
 
-**验证**：重启客户端，问它「列一下有哪些传感器模块」。回 6 个模块即接通。报错对照：
+**验证**：重启客户端，问它「列一下有哪些传感器模块」。回 7 个模块即接通。报错对照：
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
@@ -745,6 +746,7 @@ python ./src/test_serial.py
 - **[传感器总览](src/sensors/README.md)** — 各传感器固件与上位机模块对照表
 - **[超声波位移传感器](src/sensors/ultrasonic/README.md)** 
 - **[pH 传感器](src/sensors/ph/README.md)** 
+- **[温度传感器](src/sensors/temperature/README.md)**
 - **[力传感器](src/sensors/force/README.md)** 
 - **[电压传感器](src/sensors/voltage/README.md)** 
 - **[电流传感器](src/sensors/current/README.md)** 

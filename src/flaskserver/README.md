@@ -144,7 +144,7 @@ curl -N "http://127.0.0.1:8765/api/events?since=0"
 | POST | `/api/token/regenerate` | 重生密钥 |
 
 模块 `key`：`ultrasonic_displacement` / `ultrasonic_velocity` / `ph_sensor` /
-`force_sensor` / `voltage_sensor` / `current_sensor`。
+`temperature_sensor` / `force_sensor` / `voltage_sensor` / `current_sensor`。
 
 ### curl 示例
 
