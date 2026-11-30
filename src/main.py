@@ -91,6 +91,7 @@ from core_ui import (
     DEFAULT_THEME_COLOR, system_accent_color, set_app_theme_color,
     current_theme_mode, set_app_theme_mode, restore_app_theme,
     setup_logging, set_log_enabled, set_log_level, set_log_max_entries,
+    set_data_record_max_lines,
     # 应用字体：内嵌 MiSans 注册 / 解析 / 应用 / 系统字体选择器
     load_embedded_font, apply_app_font,
     resolve_app_font_family, available_font_families, FontPickerDialog,
@@ -1644,6 +1645,7 @@ class SettingsWidget(QWidget):
         # ===== 数据与配置分组 =====
         group_data = SettingCardGroup("数据与配置", self._content)
         group_data.addSettingCard(self._build_persistence_card())
+        group_data.addSettingCard(self._build_record_card())
         group_data.addSettingCard(self._build_config_management_card())
         group_data.addSettingCard(self._build_reset_all_card())
         layout.addWidget(group_data)
@@ -2187,6 +2189,39 @@ class SettingsWidget(QWidget):
             )
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _build_record_card(self):
+        """数据记录保留行数：模块页「数据记录」框最多显示最近 N 行。
+
+        数据行在采集期间持续追加，QTextDocument 的排版开销随行数线性增长，
+        必须封顶才不会「越跑越卡」。此处只限制界面显示条数，内核数据与
+        CSV 导出完整不受影响。
+        """
+        card = SettingCard(
+            FIF.DOCUMENT, "数据记录保留行数",
+            "模块页「数据记录」框只显示最近多少行；仅影响界面显示，"
+            "数据与 CSV 导出不受影响", None)
+        self._record_max_spin = SpinBox(card)
+        self._record_max_spin.setRange(100, 100000)
+        self._record_max_spin.setSingleStep(100)
+        try:
+            record_max = int(app_cfg.dataRecordMaxLines.value)
+        except (TypeError, ValueError):
+            record_max = 2000      # 配置文件被手工改坏时回退默认值
+        self._record_max_spin.setValue(record_max)
+        self._record_max_spin.setSuffix(" 行")
+        self._record_max_spin.setToolTip("超出后丢弃最旧的行；调小可让长时间采集更流畅")
+        # 最宽内容 "100000 行" 的文字区 + 箭头，取 200 留余量
+        # （AGENTS.md：写死宽度前先量文字区，默认 120px 会截断数字）
+        self._record_max_spin.setMinimumWidth(200)
+        self._record_max_spin.valueChanged.connect(self._on_record_max_changed)
+        card.hBoxLayout.addWidget(self._record_max_spin)
+        card.hBoxLayout.addSpacing(16)
+        return card
+
+    def _on_record_max_changed(self, value: int):
+        """记录行数即时生效：写配置并同步所有已打开的记录框。"""
+        set_data_record_max_lines(int(value))
 
     def _build_config_management_card(self):
         """传感器配置管理卡片：清除、导出、导入传感器校准配置。"""

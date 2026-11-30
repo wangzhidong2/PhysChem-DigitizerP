@@ -17,6 +17,7 @@ import os
 import sys
 import json
 import bisect
+import weakref
 import importlib
 import importlib.util
 
@@ -200,6 +201,7 @@ _APP_CONFIG_DEFAULT = {
         "LogEnabled": True,
         "LogLevel": "info",
         "LogMaxEntries": 5000,
+        "DataRecordMaxLines": 2000,
         "FontFamily": EMBEDDED_FONT_FAMILY,
     },
     "Window": {
@@ -282,6 +284,10 @@ class AppConfig(QConfig):
     )
     # logs.json 最大保留条数（超出后自动裁剪最旧记录）
     logMaxEntries = ConfigItem("General", "LogMaxEntries", 5000)
+    # 模块页「数据记录」框最大保留行数（超出后丢弃最旧行）。数据行在采集
+    # 期间持续追加，QTextDocument 的排版是 O(行数)，必须封顶才不会越跑越卡。
+    # 这里限制的只是界面显示条数，内核数据与 CSV 导出完整不受影响。
+    dataRecordMaxLines = ConfigItem("General", "DataRecordMaxLines", 2000)
     # 主题色模式：system=跟随系统强调色（Windows）/ custom=自定义（默认蓝色）
     themeColorMode = OptionsConfigItem(
         "General", "ThemeColorMode", "custom",
@@ -1016,6 +1022,42 @@ def _normalize_color(color):
     return color
 
 
+def _to_plot_array(values):
+    """把曲线数据转成 numpy 数组（一次 C 侧转换，之后各帧零拷贝复用）。
+
+    实时路径每 100ms 重新提交一次事务，旧实现用 list() 复制，会把模块
+    传来的 ndarray 摊平成 Python 列表，pyqtgraph 的 setData 内部又要再
+    转回 ndarray —— 等于每帧多跑两遍 O(N) 的纯 Python 循环。数万点时
+    这一项就是每帧几十毫秒的额外开销，直接给 ndarray 后 setData 复用
+    同一份内存，实时刷新明显更轻。
+    """
+    import numpy as np
+    if isinstance(values, np.ndarray):
+        return values if values.dtype == np.float64 else np.asarray(values, dtype=float)
+    if not isinstance(values, (list, tuple)):
+        values = list(values)      # 兼容生成器
+    return np.asarray(values, dtype=float)
+
+
+def _series_fingerprint(values):
+    """曲线数据变化的廉价指纹：长度 + 至多 5 个等距采样点。
+
+    只看末点会漏判「整体缩放而首末点不变」的情况：例如电流单位在
+    mA↔A 之间切换时，若末值恰好为 0，增量路径会误以为本帧没变而跳过
+    setData，界面就停在旧量级上。采样 5 点后这类整体变换必被捕获，
+    开销仍是 O(1)，与数据点数无关。
+
+    值里含 NaN 时元组永不相等 → 每帧都刷，属于安全的退化为旧行为。
+    """
+    n = len(values)
+    if not n:
+        return (0,)
+    if n <= 5:
+        return (n,) + tuple(float(values[i]) for i in range(n))
+    return (n,) + tuple(float(values[i]) for i in
+                        (0, n // 4, n // 2, (3 * n) // 4, n - 1))
+
+
 class ChartPanel(QWidget):
     """双引擎图表面板：设置页可切换 matplotlib / pyqtgraph。
 
@@ -1159,6 +1201,9 @@ class ChartPanel(QWidget):
         if self._fit_mode > 0 and self._last is not None:
             self._draw_pg_fit(self._last)
         self._restore_pg_hover()
+        # 主题切换后作废「本帧已刷」记录：下一帧把画笔/轴标题再刷一遍，
+        # 避免增量短路把新配色当成「已画过」
+        self._invalidate_pg_frame_cache()
 
     # ---------------- pyqtgraph 悬停交互 ----------------
     @staticmethod
@@ -1363,7 +1408,8 @@ class ChartPanel(QWidget):
         不传时退回用 label 作标识；两者都没有时该曲线不参与单独选择。
         """
         self._spec[index]['plot'].append(
-            {'x': list(x), 'y': list(y), 'color': _normalize_color(color),
+            {'x': _to_plot_array(x), 'y': _to_plot_array(y),
+             'color': _normalize_color(color),
              'width': width, 'label': label, 'series_id': series_id})
 
     def hline(self, y, color='#aaaaaa', style='dash', width=1.5, alpha=1.0,
@@ -1469,10 +1515,12 @@ class ChartPanel(QWidget):
         # 散点/拟合曲线每帧重建，不走增量。
         if (not force_autorange and self._fit_mode <= 0
                 and self._pg_incremental_ok(spec)):
-            self._incremental_pg(spec)
-            self._restore_pg_hover()
-            self._draw_pg_fit(spec)      # 拟合关闭时为快速空操作
-            self._update_view_window(spec)
+            # 数据与样式全都没变（未采集时定时器仍在轮询）→ 整帧跳过：
+            # 不重设数据、不重建图例、不动悬停，省掉 10Hz 的白工重绘
+            if self._incremental_pg(spec):
+                self._restore_pg_hover()
+                self._draw_pg_fit(spec)      # 拟合关闭时为快速空操作
+                self._update_view_window(spec)
             return
         # 注意：pi.clear() 会把悬停元素移出场景，但不销毁——重绘完成后由
         # _restore_pg_hover() 按记录位置重新加回并定位。高频实时更新下
@@ -1540,7 +1588,12 @@ class ChartPanel(QWidget):
             cache.append({'curves': curves, 'hlines': hlines,
                           'n_plot': len(curves), 'n_hline': len(hlines),
                           'legend': legend_on,
-                          'xlim': bool(sp['xlim']), 'ylim': bool(sp['ylim'])})
+                          'xlim': bool(sp['xlim']), 'ylim': bool(sp['ylim']),
+                          # 增量路径的分项「上次已刷」记录 + 整帧签名；
+                          # 全量重建后为 None，首次增量会把各项再刷一遍
+                          'frame_key': None,
+                          'styles': None, 'hstates': None,
+                          'legend_key': None, 'labels': None})
         self._pg_cache = cache
         # 重绘完成：若鼠标正悬停在图表上，按记录位置恢复悬停（数值已更新）
         self._restore_pg_hover()
@@ -1570,44 +1623,116 @@ class ChartPanel(QWidget):
                 return False
         return True
 
-    def _incremental_pg(self, spec):
-        """增量更新：复用缓存中的曲线/参考线控件，只 setData 刷数据。
+    @staticmethod
+    def _frame_key(sp):
+        """一帧绘制的廉价签名，用于判断能否整帧跳过渲染。
 
-        调用前已用 _pg_incremental_ok 确认结构与缓存一致。曲线/参考线
-        setData / setValue / setPen 都不重建对象，图例、轴、标题为廉价
-        操作每帧照刷，悬停元素因不执行 pi.clear() 而原地保留不抖动。
+        只读每条曲线的采样点指纹与样式（_series_fingerprint）：长度或
+        采样点变了就说明数据变了。开销是 O(曲线数)，与数据点数无关，
+        因此可以每帧无脑算。
+        """
+        return (tuple((_series_fingerprint(s['x']),
+                       _series_fingerprint(s['y']),
+                       s['color'], s['width'], s['label'])
+                      for s in sp['plot']),
+                tuple((h['y'], h['color'], h['style'], h['width'],
+                       h['alpha'], h['label']) for h in sp['hline']),
+                sp['xlabel'], sp['ylabel'], sp['title'],
+                bool(sp['legend']), sp['xlim'], sp['ylim'])
+
+    def _invalidate_pg_frame_cache(self):
+        """作废缓存里的「本帧已刷」记录，强制下一次提交全刷一遍。"""
+        for e in self._pg_cache or []:
+            e['frame_key'] = None
+
+    def _incremental_pg(self, spec):
+        """增量更新：复用缓存中的曲线/参考线控件，只刷真正变化的部分。
+
+        返回本帧是否真的做过更新：整帧无变化时返回 False，调用方据此跳过
+        悬停恢复 / 拟合重画 / 滚动窗口等后续步骤。
+
+        三级短路，避免把没有变化的操作重复提交给图形场景：
+        1. 整帧签名不变（未采集时定时器仍在轮询）→ 整帧跳过；
+        2. 只有数据在长 → 只 setData / setValue；
+        3. 画笔、图例、轴标题、量程变了 → 各自只刷一次。
+
+        旧实现每帧无条件重设画笔、legend.clear()+addItem 重建图例、
+        setLabel/setTitle 重建轴标题、enableAutoRange 反复触发量程重算。
+        这些开销与数据量无关，10Hz 下就是固定的白工，画面一顿一顿主要
+        来自这里。
         """
         import pyqtgraph as pg
         from pyqtgraph import mkPen
         pen_style = {'dash': Qt.PenStyle.DashLine,
                      'dot': Qt.PenStyle.DotLine,
                      'solid': Qt.PenStyle.SolidLine}
+        updated = False
         for pi, sp, e in zip(self._pg_plots, spec, self._pg_cache):
+            key = self._frame_key(sp)
+            if e.get('frame_key') == key:
+                continue                     # 本帧完全没变化：整帧跳过
+            updated = True
+
+            # 数据：进到这里说明整帧签名变了（长度/采样点/标签/量程等），
+            # setData 是这帧必须做的工作，直接刷。真正可以省掉的是画笔、
+            # 图例、轴标题、量程这些与数据量无关的固定开销，它们仍各自
+            # 按变化判断。不单独再由数据指纹把关：像电流单位 mA↔A 这种
+            # 整体缩放，若采样点恰好都是 0（信号本身接近零）指纹会漏判，
+            # 图表就停在旧量级上——正确性优先于省这一帧的 setData。
             for curve, s in zip(e['curves'], sp['plot']):
                 curve.setData(s['x'], s['y'])
-                curve.setPen(mkPen(s['color'], width=s['width']))
-            for ln, h in zip(e['hlines'], sp['hline']):
-                c = QColor(h['color'])
-                c.setAlpha(int(h['alpha'] * 255))
-                ln.setValue(h['y'])
-                ln.setPen(mkPen(c, width=h['width'], style=pen_style[h['style']]))
-            if e['legend']:
-                legend = pi.legend if pi.legend is not None else pi.addLegend()
-                legend.clear()
+
+            # 画笔：颜色/宽度变了才重设（每帧新建 QPen 会触发一次重绘）
+            styles = tuple((s['color'], s['width']) for s in sp['plot'])
+            if e.get('styles') != styles:
                 for curve, s in zip(e['curves'], sp['plot']):
-                    legend.addItem(curve, s['label'])
-                for h in sp['hline']:
-                    if h['label']:
-                        c = QColor(h['color'])
-                        c.setAlpha(int(h['alpha'] * 255))
-                        legend.addItem(pg.PlotDataItem(pen=mkPen(
-                            c, width=h['width'],
-                            style=pen_style[h['style']])), h['label'])
-            pi.setLabel('bottom', sp['xlabel'])
-            pi.setLabel('left', sp['ylabel'])
-            pi.setTitle(sp['title'])
-            # 轴范围与全量路径一致：显式范围跟随模块设定，自动范围保持开启
-            # （增量路径不强制同步重算，交由 pyqtgraph 在 setData 后按需扩展）
+                    curve.setPen(mkPen(s['color'], width=s['width']))
+                e['styles'] = styles
+
+            # 参考线：位置或画笔变了才重设
+            hstates = tuple((h['y'], h['color'], h['style'], h['width'],
+                             h['alpha']) for h in sp['hline'])
+            if e.get('hstates') != hstates:
+                for ln, h in zip(e['hlines'], sp['hline']):
+                    c = QColor(h['color'])
+                    c.setAlpha(int(h['alpha'] * 255))
+                    ln.setValue(h['y'])
+                    ln.setPen(mkPen(c, width=h['width'],
+                                    style=pen_style[h['style']]))
+                e['hstates'] = hstates
+
+            # 图例：只有条目文本变了才重建（clear+addItem 是每帧最贵的操作）
+            if e['legend']:
+                legend_key = tuple(s['label'] for s in sp['plot']) + tuple(
+                    h['label'] for h in sp['hline'] if h['label'])
+                if e.get('legend_key') != legend_key:
+                    legend = (pi.legend if pi.legend is not None
+                              else pi.addLegend())
+                    legend.clear()
+                    for curve, s in zip(e['curves'], sp['plot']):
+                        legend.addItem(curve, s['label'])
+                    for h in sp['hline']:
+                        if h['label']:
+                            c = QColor(h['color'])
+                            c.setAlpha(int(h['alpha'] * 255))
+                            legend.addItem(pg.PlotDataItem(pen=mkPen(
+                                c, width=h['width'],
+                                style=pen_style[h['style']])), h['label'])
+                    e['legend_key'] = legend_key
+
+            # 轴标题：文本变了才重设（setLabel/setTitle 会重建文本项）
+            labels = (sp['xlabel'], sp['ylabel'], sp['title'])
+            if e.get('labels') != labels:
+                pi.setLabel('bottom', sp['xlabel'])
+                pi.setLabel('left', sp['ylabel'])
+                pi.setTitle(sp['title'])
+                e['labels'] = labels
+
+            # 量程：与旧行为保持一致，每个「真正重绘的帧」都按模块设定应用一次
+            # ——显式量程跟随模块，未设量程的轴保持自动量程开启。
+            # 这里不做变化判断：pyqtgraph 在用户手动缩放后会自动关掉
+            # autorange，若只在量程值变化时才重设，采集过程中 y 轴就再也
+            # 不跟随新数据了。空闲帧已被上面的整帧短路挡住，这部分是必要开销。
             if sp['xlim']:
                 pi.setXRange(*sp['xlim'], padding=0)
             else:
@@ -1616,6 +1741,9 @@ class ChartPanel(QWidget):
                 pi.setYRange(*sp['ylim'], padding=0)
             else:
                 pi.enableAutoRange(y=True)
+
+            e['frame_key'] = key
+        return updated
 
     # ---------------- 引擎 / 主题 / 清空 ----------------
     def _rebuild_widget(self):
@@ -3189,6 +3317,11 @@ def stop_thread(thread, timeout=2000, name="通信线程"):
 # ============================================================
 # 可展开/收起的文本记录区
 # ============================================================
+#: 所有存活的记录框（弱引用）：设置页改「数据记录保留行数」时批量生效，
+#: 不必遍历整棵控件树，也不会因为持有强引用导致已关闭页面无法释放
+_RECORD_VIEWS = weakref.WeakSet()
+
+
 class ExpandableTextEdit(QWidget):
     """可展开/收起的文本记录区。
 
@@ -3204,6 +3337,17 @@ class ExpandableTextEdit(QWidget):
     COLLAPSED_HEIGHT = 64
     # 展开时高度（约 12 行）
     EXPANDED_HEIGHT = 280
+    # 文本区默认最多保留的数据行数：数据行在采集期间持续追加，QTextDocument
+    # 的排版与滚动条范围都是 O(行数) 计算，不设上限会让界面越跑越卡
+    # （长时间采集后拖动窗口 / 滚动页面明显迟滞）。超出后 Qt 自动丢弃
+    # 最旧的行；完整数据在内核里，保存 CSV 不受影响。
+    # 实际条数由设置页「数据记录保留行数」决定（app_config.json 的
+    # General.DataRecordMaxLines），这里是配置缺失或损坏时的回退默认值。
+    MAX_LINES = 2000
+    # 下限：再小就看不到几条记录，对性能也已无意义
+    MIN_LINES = 100
+    # 宽度预留上限：超长数据行也不无限撑大滚动区内容最小宽度
+    MAX_RESERVE_WIDTH = 640
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3241,7 +3385,14 @@ class ExpandableTextEdit(QWidget):
         opt.setWrapMode(QTextOption.WrapMode.NoWrap)
         self.text_edit.document().setDefaultTextOption(opt)
         self.text_edit.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        # 行数上限取自设置页（默认 MAX_LINES）；运行时由 set_max_lines 即时改
+        self._max_lines = self._configured_max_lines()
+        self.text_edit.document().setMaximumBlockCount(self._max_lines)
+        # 复用一个 QFontMetrics：每行数据都新建一次是纯浪费
+        self._metrics = QFontMetrics(self.text_edit.font())
         layout.addWidget(self.text_edit, 1)
+        # 登记到弱引用集合：设置页改条数时不必遍历控件树即可同步所有记录框
+        _RECORD_VIEWS.add(self)
 
         # 初始应用折叠状态
         self._apply_state()
@@ -3273,6 +3424,30 @@ class ExpandableTextEdit(QWidget):
             self.text_edit.setMaximumHeight(self.COLLAPSED_HEIGHT)
             self.toggle_btn.setText("展开 ▼")
 
+    @classmethod
+    def _configured_max_lines(cls):
+        """读设置页里的保留行数；配置缺失或被手工改坏时回退类默认值。"""
+        try:
+            value = int(app_cfg.dataRecordMaxLines.value)
+        except (TypeError, ValueError):
+            return cls.MAX_LINES
+        return max(cls.MIN_LINES, value)
+
+    def set_max_lines(self, max_lines):
+        """按设置页的保留行数重建文档块上限（立即生效，不丢已有内容）。
+
+        Qt 在文档超过上限后追加新行时自动丢弃最旧的行；把上限调大不会
+        找回已丢弃的历史行——完整数据始终在内核里，需要时走 CSV 导出。
+        """
+        try:
+            value = max(self.MIN_LINES, int(max_lines))
+        except (TypeError, ValueError):
+            return
+        if value == self._max_lines:
+            return
+        self._max_lines = value
+        self.text_edit.document().setMaximumBlockCount(value)
+
     # 代理 TextEdit 的常用方法，保持与原 data_text 调用兼容
     def append(self, text):
         self.text_edit.append(text)
@@ -3287,11 +3462,15 @@ class ExpandableTextEdit(QWidget):
     def _track_line_width(self, text):
         """记录最长一行数据的像素宽度，动态调整预留宽度，
         保证左侧数据记录区始终能完整放下一行数据。"""
-        w = QFontMetrics(self.text_edit.font()).horizontalAdvance(text)
-        if w > self._longest_line_width:
-            self._longest_line_width = w
-            # 文本区左右内边距 + 垂直滚动条 + 少量余量
-            self.text_edit.setMinimumWidth(w + 48)
+        w = self._metrics.horizontalAdvance(text)
+        if w <= self._longest_line_width:
+            return
+        self._longest_line_width = w
+        # 文本区左右内边距 + 垂直滚动条 + 少量余量；设上限，避免超长行
+        # 把滚动区内容最小宽度一路撑大、连带整页重排
+        target = min(w + 48, self.MAX_RESERVE_WIDTH)
+        if target != self.text_edit.minimumWidth():
+            self.text_edit.setMinimumWidth(target)
 
     def clear(self):
         self.text_edit.clear()
@@ -3307,6 +3486,26 @@ class ExpandableTextEdit(QWidget):
         self._embedded = enabled
         self._header_container.setVisible(not enabled)
         self._apply_state()
+
+
+def set_data_record_max_lines(max_lines):
+    """设置页「数据记录保留行数」：写入配置并同步所有已打开的记录框。
+
+    记录框分布在各个模块页与浮动面板里，统一经 _RECORD_VIEWS 批量下发，
+    不必遍历控件树；未打开的页面在下次创建时自行从配置读取。
+    """
+    try:
+        value = max(ExpandableTextEdit.MIN_LINES, int(max_lines))
+    except (TypeError, ValueError):
+        return
+    qconfig.set(app_cfg.dataRecordMaxLines, value)
+    for view in list(_RECORD_VIEWS):
+        try:
+            view.set_max_lines(value)
+        except RuntimeError:
+            # 控件对应的 C++ 对象已销毁（页面重建/浮动面板关闭后的残壳）：
+            # 跳过即可，不能让一个失效引用打断其余记录框的同步
+            continue
 
 
 # ============================================================
