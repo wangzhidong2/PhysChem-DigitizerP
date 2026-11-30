@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
     QPushButton, QFrame, QScrollArea,
     QFileDialog,
 )
-from PySide6.QtCore import Qt, Signal, QSize, QRect, QTimer, QUrl
+from PySide6.QtCore import Qt, Signal, QSize, QRect, QTimer, QUrl, QEvent, QObject
 from PySide6.QtGui import (QFont, QIcon, QPixmap, QPainter, QColor,
                            QFontMetrics, QGuiApplication, QDesktopServices)
 
@@ -2617,6 +2617,29 @@ class SettingsWidget(QWidget):
 # ============================================================
 # 主窗口 + 动态加载器
 # ============================================================
+class _ContentStyleWatcher(QObject):
+    """监听内容区样式被库重套（StyleChange），延迟补回去边框规则。
+
+    qfluentwidgets 的 updateStyleSheet 会用库样式整表覆盖 stackedWidget，
+    换肤与换字体都会触发。setStyleSheet 过程本身同步触发 StyleChange，
+    直接在事件里再 setStyleSheet 会重入，故用 singleShot(0) 排到本轮事件
+    之后再补；_flatten_content_frame 里的标记保证不会重复追加。
+
+    这里刻意用独立 QObject 而不是让 MainWindow 自己 installEventFilter：
+    FluentWindow 已把主窗口当多个子控件的事件过滤器，复用时会混淆 watched
+    对象；独立过滤器只监听 stackedWidget，行为稳定。
+    """
+
+    def __init__(self, callback, parent=None):
+        super().__init__(parent)
+        self._callback = callback
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.StyleChange:
+            QTimer.singleShot(0, self._callback)
+        return False
+
+
 class MainWindow(FluentWindow):
     """主窗口 - 启动时扫描模块目录并动态加载各传感器模块
 
@@ -2627,6 +2650,13 @@ class MainWindow(FluentWindow):
 
     def __init__(self):
         super().__init__()
+
+        # 监听内容区样式重套：换字体（updateStyleSheet(lazy=True)）或换肤时，
+        # 库会重新 setStyleSheet，把 _flatten_content_frame 追加的规则冲掉。
+        # 用独立 QObject 做过滤器（原因见 _ContentStyleWatcher 注释）。
+        self._content_style_watcher = _ContentStyleWatcher(
+            self._flatten_content_frame, self)
+        self.stackedWidget.installEventFilter(self._content_style_watcher)
 
         font = QFont("Segoe UI", 9)
         self.setFont(font)
@@ -2649,8 +2679,8 @@ class MainWindow(FluentWindow):
         # 自定义控件（QSS 背景、文字色、图表、导航图标）在此统一刷新
         from qfluentwidgets import qconfig
         qconfig.themeChanged.connect(self._on_fluent_theme_changed)
-        # 主题换肤后库会重新套用窗口样式，需再次归零内容区边框（见方法注释）
-        qconfig.themeChangedFinished.connect(self._flatten_content_frame)
+        # 换肤/换字体导致库重套内容区样式时，由 eventFilter 监听 StyleChange 补回
+        # 去边框规则（见 _flatten_content_frame），这里无需再额外连接信号。
         # 不再调用 apply_modern_style()：该方法强制浅色，既会覆盖启动时
         # restore_app_theme() 恢复的主题，其内部 apply_theme 已随主题重写移除
 
