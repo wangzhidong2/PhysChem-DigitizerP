@@ -23,9 +23,11 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from qfluentwidgets import (
     PushButton, ComboBox, TitleLabel,
-    BodyLabel, DoubleSpinBox, SwitchButton, FluentIcon as FIF,
-    FlowLayout,
+    BodyLabel, SwitchButton, FluentIcon as FIF,
 )
+# 数字框必须用 core_ui 的修复版：库原生 SpinBox 的文字区未加入布局，
+# 宽度恒为 1px，表现为「只有上下箭头、看不到数字」
+from core_ui import DoubleSpinBox
 import numpy as np
 
 # 从公共模块导入共享代码
@@ -47,6 +49,7 @@ from core_ui import (
     FlowFixedWidth,
     card_style,
     FluentCard,
+    SafeFlowLayout,
     scroll_area_style,
     page_bg_style,
     set_action_button_width,
@@ -320,7 +323,7 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         # 紧凑流式布局：按控件自然宽度排列，宽度不够时自动换行。
         # 不用 AdaptiveFlowLayout——那是等宽卡片网格布局，会把每个控件
         # 拉成同一列宽，标签与输入框之间出现大片空白
-        params_row = FlowLayout(isTight=True)
+        params_row = SafeFlowLayout(isTight=True)
         params_row.setHorizontalSpacing(10)
         params_row.setVerticalSpacing(8)
 
@@ -337,14 +340,18 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         self.divider_spin.setSingleStep(0.1)
         self.divider_spin.setValue(self.divider_ratio)
         self.divider_spin.setSuffix(" x")
-        # 固定窄宽度：分压比最长 1000.00，无需默认的宽输入框，否则两个
-        # 数字框占掉整行，把后面的「显示单位/去皮」挤换行。FlowLayout 按
-        # sizeHint 排版，故用 _FlowFixedWidth 容器锁定排版宽度
-        self.divider_spin.setFixedWidth(136)
+        # 固定宽度（不能用默认宽输入框，否则两个数字框占掉整行，把后面的
+        # 「显示单位/去皮」挤换行）。FlowLayout 按 sizeHint 排版，故用
+        # FlowFixedWidth 容器锁定排版宽度。
+        # 宽度按最长内容 "1000.00 x" 定：文字区约 84px + 左内边距 8 +
+        # 两个箭头 62 + 间隙/右边距 8 ≈ 162，取 164。此前写 136 时文字区
+        # 只剩 57px，"1.00 x" 会被截断。
+        _spin_w = 164
+        self.divider_spin.setFixedWidth(_spin_w)
         self.divider_spin.setFixedHeight(36)
         self.divider_spin.setToolTip(params_hint_text)
         self.divider_spin.valueChanged.connect(self.on_divider_changed)
-        params_row.addWidget(FlowFixedWidth(self.divider_spin, 136))
+        params_row.addWidget(FlowFixedWidth(self.divider_spin, _spin_w))
 
         amp_label = BodyLabel("放大倍数:")
         amp_label.setToolTip(params_hint_text)
@@ -355,12 +362,12 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         self.amp_spin.setSingleStep(0.1)
         self.amp_spin.setValue(self.amp_ratio)
         self.amp_spin.setSuffix(" x")
-        # 同上：固定窄宽度，避免与分压比一起把参数行撑爆导致换行
-        self.amp_spin.setFixedWidth(136)
+        # 同上：固定宽度，避免与分压比一起把参数行撑爆导致换行
+        self.amp_spin.setFixedWidth(_spin_w)
         self.amp_spin.setFixedHeight(36)
         self.amp_spin.setToolTip(params_hint_text)
         self.amp_spin.valueChanged.connect(self.on_amp_changed)
-        params_row.addWidget(FlowFixedWidth(self.amp_spin, 136))
+        params_row.addWidget(FlowFixedWidth(self.amp_spin, _spin_w))
 
         self.actual_range_label = BodyLabel(f"实际量程: -{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V~+{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V")
         self.actual_range_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
@@ -864,6 +871,12 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
             sync_kernel_channels(self)
             if data.get('cleared'):
                 self._apply_cleared_ui()
+            # 网页端增删通道时刷新「当前连接」下拉；改通道参数时同步控件
+            combo = getattr(self, '_active_channel_combo', None)
+            if combo is None or combo.count() != len(self.channels):
+                self._refresh_active_channel_combo()
+            else:
+                self._sync_adc_controls(self._active_channel_obj())
             self.update_tare_status_label()
             self.update_stats()
             self.update_chart()

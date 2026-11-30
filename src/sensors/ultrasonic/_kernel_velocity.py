@@ -265,3 +265,24 @@ class VelocityKernel(MultiChannelKernel):
                 return {'ok': False, 'message': '缺少采样窗口 window_size'}
             return self.set_window_size(value)
         return None
+
+    def parameter_schema(self):
+        return [
+            {'scope': 'module', 'key': 'window_size', 'label': '采样窗口',
+             'type': 'number', 'unit': '点', 'min': 1, 'max': 1000,
+             'step': 1,
+             'hint': '速度平滑/统计提示窗口（全部通道共用）'},
+        ]
+
+    def parameter_values(self, cid=None):
+        return {
+            'channel_id': None,
+            'values': {'window_size': int(self.window_size)},
+            'channel_values': {},
+        }
+
+    def set_parameter(self, key, value, cid=None):
+        if key == 'window_size':
+            return self.set_window_size(value)
+        return {'ok': False, 'error': 'unsupported_parameter',
+                'message': '超声速度不支持参数: %s' % key}

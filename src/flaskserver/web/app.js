@@ -9,7 +9,6 @@ const POLL_DETAIL_MS = 1000;   // 单窗口数据轮询间隔
 const POLL_OVERVIEW_MS = 3000; // 服务状态 + 模块列表轮询间隔
 const SERIES_LIMIT = 2000;     // 序列降采样点数
 const TOKEN_KEY = 'pcd_token';
-const SIDE_KEY = 'pcd_side_open';  // 参数侧边栏展开状态（全局记忆）
 
 const $ = (id) => document.getElementById(id);
 const desktopEl = $('desktop');
@@ -30,6 +29,15 @@ const authText = $('auth-text');
 const serviceInfoEl = $('service-info');
 const fontSelectEl = $('font-select');
 const fontHintEl = $('font-hint');
+const logSwitchEl = $('log-switch');
+const logStateEl = $('log-state');
+const logLevelEl = $('log-level');
+const logMaxEl = $('log-max');
+const logDownloadEl = $('log-download');
+const logHintEl = $('log-hint');
+const lanSwitchEl = $('lan-switch');
+const lanStateEl = $('lan-state');
+const lanHintEl = $('lan-hint');
 const toastEl = $('toast');
 
 /* ---------- 状态 ---------- */
@@ -39,6 +47,8 @@ const windows = new Map();        // key -> 窗口对象
 let zCounter = 10;
 let urlTokenApplied = false;
 let authState = 'unknown';       // 'ok' | 'err' | 'unknown'：最近一次请求的密钥校验结果
+let authScope = 'auth';          // 'loopback' | 'off' | 'auth'：服务端判定的本请求鉴权档位
+let lanBusy = false;             // 局域网切换进行中（服务要重启，期间禁止重复点）
 
 /* ---------- 通用工具 ---------- */
 const ICON_ALIAS = [
@@ -141,6 +151,15 @@ function setTokenHint(text, kind) {
 
 function updateAuthUI() {
   const t = getToken();
+  // 后埠：本机回环 / 鉴权关闭时，密钥根本不参与鉴权，不要显示成「密钥未设置」误导用户
+  if (authScope !== 'auth') {
+    authDot.className = 'dot ok';
+    authText.textContent = authScope === 'loopback' ? '本机访问免密钥' : '鉴权已关闭';
+    authBtn.title = authScope === 'loopback'
+      ? '来自本机的回环访问无需密钥（局域网设备才需要）'
+      : '服务未开启局域网访问鉴权，读写均无需密钥';
+    return;
+  }
   authDot.className = 'dot ' + (t ? 'ok' : 'warn');
   authText.textContent = t ? '密钥 ' + maskToken(t) : '密钥未设置';
   authBtn.title = t ? '已保存访问密钥 ' + maskToken(t) + '，点击修改' : '点击设置访问密钥';
@@ -169,13 +188,13 @@ async function submitToken() {
     setTokenHint('已提交密钥 ' + maskToken(v) + '，正在校验…');
   } else {
     toast('已清除保存的密钥');
-    setTokenHint('已清除密钥：写操作将无法通过校验');
+    setTokenHint('已清除密钥：从局域网访问将无法通过校验（本机访问不受影响）');
   }
   await refreshOverview();
   refreshAllWindows();
   if (!v) return;                       // 清除密钥：保留上方提示
   if (authState === 'err') return;      // 校验失败：保留 onAuthError 写入的错误提示
-  setTokenHint('已保存密钥 ' + maskToken(v) + '，写操作（开始/停止采集等）已可用', 'ok');
+  setTokenHint('已保存密钥 ' + maskToken(v) + '，局域网访问已通过校验', 'ok');
 }
 
 function setToken(t) {
@@ -185,7 +204,7 @@ function setToken(t) {
   } catch (e) { /* localStorage 不可用时仅本次会话有效 */ }
   tokenInput.value = t || '';
   updateAuthUI();
-  // 密钥变化后重建事件流（局域网模式下读操作也要带 token）
+  // 密钥变化后重建事件流（局域网来源的读请求也要带 token）
   if (pollingStarted) startEventStream();
 }
 
@@ -214,6 +233,14 @@ async function api(path, opts) {
   }
   authState = 'ok';
   return resp.json();
+}
+
+/** 带密钥的原始请求（用于下载文件：不解析 JSON，直接返回 Response） */
+async function fetchWithToken(path, opts) {
+  const init = Object.assign({}, opts || {});
+  init.headers = Object.assign({ 'X-Auth-Token': getToken() },
+                               (opts && opts.headers) || {});
+  return fetch(path, init);
 }
 
 /* ---------- 仪表盘字体 ----------
@@ -276,9 +303,77 @@ async function refreshWebSettings() {
       ? `内嵌字体 ${d.font_name} 由服务端提供，手机等未安装该字体的设备也能正常显示`
       : '内嵌字体文件缺失，已回退系统字体（检查 assets/fonts/ 是否随程序分发）';
   }
+  // 局域网访问：同步服务端真实状态（每次刷新都回读，桌面端改了也能跟上）
+  syncLanUI(d);
 }
 
-/** 用户切换字体：写服务端并即时应用（写操作需访问密钥） */
+/** 把服务端返回的局域网状态渲染到开关与提示 */
+function syncLanUI(d) {
+  if (!lanSwitchEl) return;
+  const on = !!d.lan_access;
+  lanSwitchEl.checked = on;
+  if (lanStateEl) lanStateEl.textContent = on ? '开启' : '关闭';
+  // 没检测到局域网网卡时禁用开关（开了也访问不到）
+  lanSwitchEl.disabled = lanBusy || d.lan_available === false;
+  if (lanHintEl) {
+    if (d.lan_available === false) {
+      lanHintEl.textContent = '未检测到局域网网卡，无法开启';
+    } else if (on && d.lan_url) {
+      lanHintEl.textContent = '同一网络设备访问：' + d.lan_url
+        + (d.auth_enabled ? '（需密钥）' : '（已免密钥）');
+    } else {
+      lanHintEl.textContent = '开启后同一网络内的设备可访问本仪表盘；本机访问始终免密钥';
+    }
+  }
+}
+
+/** 轮询服务端局域网/鉴权状态：桌面端改了开关，网页这边也要跟着变。
+ *  只在「本地值 ≠ 服务端值」时才重渲染，避免打断用户正在拨的开关
+ *  （切换进行中 lanBusy 时直接跳过，别覆盖他的操作）。 */
+async function pollLanState() {
+  if (lanBusy || !lanSwitchEl) return;
+  try {
+    const d = await api('/api/health');
+    const lanChanged = !!d.lan_access !== lanSwitchEl.checked;
+    const authChanged = !!d.auth_enabled !== (authScope === 'auth');
+    if (lanChanged || authChanged) {
+      // 档位变了要整页刷新设置（局域网地址、是否需密钥都在里面）
+      refreshWebSettings();
+      // 鉴权档位切换会让 SSE 的 token 语义变化，重建事件流
+      if (authChanged && pollingStarted) startEventStream();
+    }
+  } catch (e) { /* 服务重启瞬间失败属正常，下次轮询再试 */ }
+}
+
+/** 用户切换「局域网访问」：写服务端 → 服务重启 → 回读真实状态。
+ *  期间禁用开关防连点；失败时回滚勾选并提示。 */
+async function onLanChange() {
+  if (!lanSwitchEl || lanBusy) return;
+  const want = lanSwitchEl.checked;
+  lanBusy = true;
+  lanSwitchEl.disabled = true;
+  if (lanStateEl) lanStateEl.textContent = '切换中…';
+  try {
+    const d = await api('/api/settings/web', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lan_access: want }),
+    });
+    toast(d.message || (want ? '局域网访问已开启' : '局域网访问已关闭'));
+  } catch (e) {
+    // 失败：回滚勾选，等 refreshWebSettings 回读真实状态
+    lanSwitchEl.checked = !want;
+    toast('切换局域网访问失败：' + e.message);
+  } finally {
+    lanBusy = false;
+    // 服务刚重启，回读一次拿到权威状态（含局域网地址、是否需密钥）
+    refreshWebSettings();
+    // 服务重启会掐断 SSE：立刻重建，别等 EventSource 3s 后自动重连
+    if (pollingStarted) startEventStream();
+  }
+}
+
+/** 用户切换字体：写服务端并即时应用（局域网来源需访问密钥） */
 async function onFontChange() {
   if (!fontSelectEl) return;
   const family = fontSelectEl.value;
@@ -296,6 +391,96 @@ async function onFontChange() {
   }
 }
 
+/* ---------- 运行日志设置 ---------- */
+
+/** 拉取日志设置并渲染（与桌面端设置页共用 app_config.json） */
+async function refreshLogSettings() {
+  let d;
+  try {
+    d = await api('/api/settings/log');
+  } catch (e) {
+    if (logSwitchEl) logSwitchEl.disabled = true;
+    return;
+  }
+  logSettingRemote = true;   // 标记下面程序化赋值不要触发 change 提交
+  if (logSwitchEl) {
+    logSwitchEl.checked = !!d.enabled;
+    logSwitchEl.disabled = false;
+  }
+  if (logStateEl) logStateEl.textContent = d.enabled ? '开启' : '关闭';
+  if (logLevelEl) logLevelEl.value = d.level || 'info';
+  if (logMaxEl) logMaxEl.value = d.max_entries || 5000;
+  logSettingRemote = false;
+  const detailOn = !!d.enabled;
+  if (logLevelEl) logLevelEl.disabled = !detailOn;
+  if (logMaxEl) logMaxEl.disabled = !detailOn;
+  if (logDownloadEl) logDownloadEl.disabled = !d.log_exists;
+  if (logHintEl) {
+    const size = d.log_size ? `（${(d.log_size / 1024).toFixed(1)} KB）` : '';
+    logHintEl.textContent = d.log_exists
+      ? `开关控制是否写入 logs.json${size}；控制台始终显示运行日志`
+      : '暂无 logs.json：开启日志并产生记录后即可下载';
+  }
+}
+
+let logSettingRemote = false;   // 程序化回填时抑制 change 提交
+
+/** 提交日志设置：开关 / 详细度 / 最大条数立即生效并持久化 */
+async function onLogChange(field) {
+  if (logSettingRemote) return;
+  const body = {};
+  if (field === 'switch' && logSwitchEl) body.enabled = logSwitchEl.checked;
+  if (field === 'level' && logLevelEl) body.level = logLevelEl.value;
+  if (field === 'max' && logMaxEl) {
+    const n = parseInt(logMaxEl.value, 10);
+    if (!isFinite(n) || n < 100 || n > 200000) {
+      toast('最大条数须为 100~200000 的整数');
+      refreshLogSettings();
+      return;
+    }
+    body.max_entries = n;
+  }
+  if (!Object.keys(body).length) return;
+  // 开关变化时联动详细度控件可用状态
+  if (field === 'switch' && logSwitchEl) {
+    const on = logSwitchEl.checked;
+    if (logLevelEl) logLevelEl.disabled = !on;
+    if (logMaxEl) logMaxEl.disabled = !on;
+    if (logStateEl) logStateEl.textContent = on ? '开启' : '关闭';
+  }
+  try {
+    const d = await api('/api/settings/log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    toast(d.message || '日志设置已保存');
+    await refreshLogSettings();
+  } catch (e) {
+    toast('日志设置保存失败：' + e.message);
+    refreshLogSettings();
+  }
+}
+
+/** 下载 logs.json（带 token：局域网来源需鉴权） */
+async function onLogDownload() {
+  try {
+    const resp = await fetchWithToken('/api/logs/download');
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'logs.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    toast('下载日志失败：' + e.message);
+  }
+}
+
 /* ---------- 服务状态与模块列表 ---------- */
 async function refreshOverview() {
   await Promise.allSettled([refreshHealth(), refreshModules()]);
@@ -306,8 +491,18 @@ async function refreshHealth() {
     const d = await api('/api/health');
     healthDot.className = 'dot ok';
     healthText.textContent = '服务正常';
+    // 从服务端回读鉴权档位：本机回环免密钥时不要把界面渲染成「未设置密钥」
+    if (d.scope && d.scope !== authScope) {
+      authScope = d.scope;
+      updateAuthUI();
+    }
+    const scopeText = d.scope === 'loopback' ? '本机免密钥'
+      : d.scope === 'off' ? '局域网免密钥'
+      : d.scope === 'auth' ? '局域网需密钥' : '';
     serviceInfoEl.textContent =
-      `运行 ${Math.round(d.uptime_s || 0)} 秒 · 模块 ${d.modules_n} 个 · 局域网访问${d.lan_access ? '开启' : '关闭'}`;
+      `运行 ${Math.round(d.uptime_s || 0)} 秒 · 模块 ${d.modules_n} 个 · `
+      + `局域网访问${d.lan_access ? '开启' : '关闭'}`
+      + (scopeText ? ` · ${scopeText}` : '');
   } catch (e) {
     healthDot.className = 'dot err';
     healthText.textContent = '未连接';
@@ -390,11 +585,186 @@ const MAX_ICON = ('<svg viewBox="0 0 11 11" fill="none" stroke="currentColor">'
 const RESTORE_ICON = ('<svg viewBox="0 0 11 11" fill="none" stroke="currentColor">'
   + '<rect x="0.5" y="2.5" width="8" height="8" stroke-width="1"/>'
   + '<path d="M2.5 2.5 V0.5 H10.5 V8.5 H8.5" stroke-width="1"/></svg>');
-/* 参数侧边栏开关图标（滑杆）：与最大化图标同尺寸，避免标题栏跳动 */
-const SIDE_ICON = ('<svg viewBox="0 0 11 11" fill="none" stroke="currentColor">'
-  + '<path d="M1 3.2h9M1 7.8h9" stroke-width="1"/>'
-  + '<circle cx="3.8" cy="3.2" r="1.5" stroke-width="1"/>'
-  + '<circle cx="7.2" cy="7.8" r="1.5" stroke-width="1"/></svg>');
+
+/* 窗口左侧活动栏图标（线框风，随当前文字色） */
+const RAIL_ICONS = {
+  ops: ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+    + '<circle cx="12" cy="12" r="9"/><path d="M10 8.5 L16 12 L10 15.5 Z"/></svg>'),
+  channels: ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M4 7h10M4 12h16M4 17h7"/>'
+    + '<circle cx="18" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>'),
+  params: ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+    + '<circle cx="12" cy="12" r="3"/>'
+    + '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83'
+    + 'l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21'
+    + 'a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33'
+    + 'l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15'
+    + 'a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9'
+    + 'a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06'
+    + 'A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09'
+    + 'a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06'
+    + 'a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9'
+    + 'a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'
+    + '</svg>'),
+};
+
+/* 活动栏状态（展开与否 + 当前视图）按模块记忆，见 loadRailState/saveRailState */
+
+/* ---------- 参数栏宽度：拖拽分隔线 ----------
+   宽度按模块分别记在 localStorage（pcd.split.<key>），下次打开沿用。
+   拖动时直接改 sidebar 的 flex-basis，图表由 flex:1 自动让出/收回空间；
+   松手后调一次 chart.resize()，ECharts 需要显式重算画布尺寸。 */
+const SPLIT_KEY_PREFIX = 'pcd.split.';
+const SPLIT_MIN = 200;      // 参数栏最小宽度
+const SPLIT_MAX = 720;      // 参数栏最大宽度
+const SPLIT_DEFAULT = 300;
+
+function loadSplitWidth(key) {
+  try {
+    const v = parseInt(localStorage.getItem(SPLIT_KEY_PREFIX + key) || '', 10);
+    if (isFinite(v) && v >= SPLIT_MIN && v <= SPLIT_MAX) return v;
+  } catch (e) { /* 忽略 */ }
+  return SPLIT_DEFAULT;
+}
+
+function saveSplitWidth(key, width) {
+  try {
+    localStorage.setItem(SPLIT_KEY_PREFIX + key, String(Math.round(width)));
+  } catch (e) { /* 忽略 */ }
+}
+
+/** 给窗口装上可拖拽的分隔线，并恢复上次宽度 */
+function initSplitter(w) {
+  const side = w.els && w.els.sidebar;
+  const bar = w.els && w.els.splitter;
+  if (!side || !bar) return;
+
+  const applyWidth = (px) => {
+    const max = Math.min(w.el.clientWidth * 0.6, SPLIT_MAX);
+    const v = Math.max(SPLIT_MIN, Math.min(px, Math.max(SPLIT_MIN, max)));
+    side.style.flexBasis = v + 'px';
+    side.style.width = v + 'px';
+    return v;
+  };
+
+  applyWidth(loadSplitWidth(w.key));
+
+  let dragging = false;
+  let startX = 0;
+  let startW = 0;
+
+  const onMove = (e) => {
+    if (!dragging) return;
+    e.preventDefault();
+    const x = e.touches ? e.touches[0].clientX : e.clientX;
+    applyWidth(startW + (x - startX));
+  };
+
+  const onUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    bar.classList.remove('dragging');
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    document.removeEventListener('touchmove', onMove);
+    document.removeEventListener('touchend', onUp);
+    // 记住本次宽度
+    saveSplitWidth(w.key, parseInt(side.style.flexBasis, 10) || SPLIT_DEFAULT);
+    if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 40);
+  };
+
+  const onDown = (e) => {
+    dragging = true;
+    bar.classList.add('dragging');
+    startX = e.touches ? e.touches[0].clientX : e.clientX;
+    startW = side.getBoundingClientRect().width;
+    document.addEventListener('pointermove', onMove, { passive: false });
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onUp);
+    e.preventDefault();
+  };
+
+  bar.addEventListener('pointerdown', onDown);
+  bar.addEventListener('touchstart', onDown, { passive: false });
+  // 双击分隔线：恢复默认宽度
+  bar.addEventListener('dblclick', () => {
+    applyWidth(SPLIT_DEFAULT);
+    saveSplitWidth(w.key, SPLIT_DEFAULT);
+    if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 40);
+  });
+}
+
+/* ---------- 活动栏 + 参数栏（VSCode 语义） ----------
+   - 图标栏常驻，三个图标对应三张卡（操作 / 通道 / 参数）
+   - 点某个图标：参数栏展开并只显示那张卡（切视图）
+   - 再点当前图标：整个参数栏折叠，只剩图标栏（图表占满）
+   - 参数栏折叠状态按模块记在 localStorage（pcd.rail.<key>）
+   与旧行为的区别：以前三张卡可同时展开、各自折叠；现在同一时刻只显示一张，
+   因为参数栏宽度有限（默认 300px），三张卡竖排会互相挤压。 */
+const RAIL_KEY_PREFIX = 'pcd.rail.';
+
+function loadRailState(key) {
+  try {
+    const raw = localStorage.getItem(RAIL_KEY_PREFIX + key);
+    if (raw === null) return { open: true, view: 'ops' };   // 默认展开「操作」
+    const d = JSON.parse(raw);
+    const view = ['ops', 'params'].includes(d.view) ? d.view : 'ops';
+    return { open: d.open !== false, view };
+  } catch (e) {
+    return { open: true, view: 'ops' };
+  }
+}
+
+function saveRailState(w) {
+  try {
+    localStorage.setItem(RAIL_KEY_PREFIX + w.key,
+      JSON.stringify({ open: w.rail.open, view: w.rail.view }));
+  } catch (e) { /* 忽略 */ }
+}
+
+/** 应用「参数栏展开状态 + 当前视图」到 DOM */
+function applyRailState(w) {
+  const side = w.els.sidebar;
+  const splitter = w.els.splitter;
+  if (!side) return;
+  side.classList.toggle('collapsed', !w.rail.open);
+  if (splitter) splitter.classList.toggle('collapsed', !w.rail.open);
+  // 只显示当前视图对应的卡
+  ['ops', 'params'].forEach((name) => {
+    const card = w.els.cards && w.els.cards[name];
+    if (!card) return;
+    const show = w.rail.open && w.rail.view === name;
+    card.el.classList.toggle('collapsed', !show);
+    const btn = w.els.rail && w.els.rail[name];
+    if (btn) {
+      btn.classList.toggle('active', w.rail.open && w.rail.view === name);
+    }
+  });
+  if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 220);
+}
+
+/** 参数视图当前是否可见（参数栏展开 + 当前视图是「参数设置」） */
+function isParamViewOpen(w) {
+  return !!(w.rail && w.rail.open && w.rail.view === 'params');
+}
+
+/** 点图标：切到该视图；若已经是该视图且已展开，则折叠整栏（VSCode 行为） */
+function toggleRail(w, name) {
+  if (w.rail.open && w.rail.view === name) {
+    w.rail.open = false;                 // 再点当前图标 → 折叠
+  } else {
+    w.rail.open = true;                  // 展开并切到该视图
+    w.rail.view = name;
+  }
+  saveRailState(w);
+  applyRailState(w);
+  // 切到参数视图时按需拉取 schema
+  if (w.rail.open && w.rail.view === 'params') loadSettings(w, w.currentCid);
+}
 
 function createWindow(key) {
   const m = moduleMap.get(key) || { key, name: key };
@@ -417,23 +787,56 @@ function createWindow(key) {
   title.appendChild(el('span', 'win-state', '读取中…'));
   bar.appendChild(title);
   const controls = el('div', 'window-controls');
-  const btnParams = el('button', 'window-control params');
   const btnMin = el('button', 'window-control min', '─');
   const btnMax = el('button', 'window-control max');
   const btnClose = el('button', 'window-control close', '✕');
-  btnParams.innerHTML = SIDE_ICON;
   btnMax.innerHTML = MAX_ICON;
-  btnParams.title = '实验参数（展开 / 收起侧边栏）';
   btnMin.title = '最小化';
   btnMax.title = '最大化 / 还原';
   btnClose.title = '关闭';
-  [btnParams, btnMin, btnMax, btnClose].forEach((b) => { b.type = 'button'; controls.appendChild(b); });
+  [btnMin, btnMax, btnClose].forEach((b) => { b.type = 'button'; controls.appendChild(b); });
   bar.appendChild(controls);
   node.appendChild(bar);
 
-  // 内容：主栏（实时数据/通道/图表） + 可折叠的实验参数侧边栏
-  const content = el('div', 'window-content');
-  const mainBox = el('div', 'win-main');
+  // 内容：左侧活动栏 + 右侧主区（操作/通道/参数可折叠卡片 + 图表）
+  const body = el('div', 'window-body');
+  const rail = el('div', 'window-rail');
+  const railBtns = {};
+  [['ops', '操作与状态', RAIL_ICONS.ops],
+   ['params', '通道与参数', RAIL_ICONS.params]].forEach(([name, label, svg]) => {
+    const btn = el('button', 'rail-btn');
+    btn.type = 'button';
+    btn.dataset.card = name;
+    btn.title = label;
+    btn.innerHTML = svg;
+    btn.addEventListener('click', () => toggleRail(w, name));
+    rail.appendChild(btn);
+    railBtns[name] = btn;
+  });
+  body.appendChild(rail);
+
+  const content = el('div', 'window-content window-main');
+  const makeCard = (name, titleText) => {
+    const card = el('section', 'win-card');
+    card.dataset.card = name;
+    const head = el('div', 'card-head');
+    head.appendChild(el('span', 'card-title', titleText));
+    const chev = el('button', 'card-collapse', '⌄');
+    chev.type = 'button';
+    chev.title = '收起（折叠整个参数栏）';
+    head.appendChild(chev);
+    // 点卡片标题 = 折叠整栏（与 VSCode 点侧栏标题的 ✕ 同理）
+    head.addEventListener('click', () => {
+      if (w.rail.open && w.rail.view === name) toggleRail(w, name);
+    });
+    card.appendChild(head);
+    const cardBody = el('div', 'card-body');
+    card.appendChild(cardBody);
+    return { el: card, body: cardBody };
+  };
+
+  // 操作卡：统计 + 控制按钮
+  const opsCard = makeCard('ops', '操作与状态');
   const stats = el('div', 'win-stats');
   const statsMap = {};
   [['latest', '最新值'], ['state', '状态'], ['points', '数据点'], ['ylabel', 'Y 轴']].forEach(([f, label]) => {
@@ -444,8 +847,11 @@ function createWindow(key) {
     statsMap[f] = v;
     stats.appendChild(box);
   });
-  mainBox.appendChild(stats);
-  // 多通道管理：每路独立的模式/端口/采样频率/连接/删除
+  opsCard.body.appendChild(stats);
+  const toolbar = el('div', 'win-toolbar');
+  opsCard.body.appendChild(toolbar);
+
+  // 通道区：每路独立的模式/端口/采样频率/连接/删除
   const channelsBox = el('div', 'win-conn win-channels');
   const channelList = el('div', 'channel-list');
   const addChannelBtn = el('button', 'conn-apply', '+ 新增通道');
@@ -454,58 +860,72 @@ function createWindow(key) {
   channelsBox.appendChild(el('span', 'conn-label', '通道'));
   channelsBox.appendChild(addChannelBtn);
   channelsBox.appendChild(channelList);
-  mainBox.appendChild(channelsBox);
-  const toolbar = el('div', 'win-toolbar');
-  mainBox.appendChild(toolbar);
-  const chartEl = el('div', 'win-chart');
-  mainBox.appendChild(chartEl);
-  const params = el('pre', 'win-params', '读取中…');
-  mainBox.appendChild(params);
-  content.appendChild(mainBox);
 
-  // 实验参数侧边栏：字段全部由内核 param_schema 描述，前端不认识任何
-  // 具体传感器；改完 POST 一次，内核广播后各端（含桌面 GUI）自行刷新。
-  const side = el('aside', 'win-side');
-  const sideHead = el('div', 'side-head');
-  sideHead.appendChild(el('span', 'side-title', '实验参数'));
-  const sideClose = el('button', 'side-close', '»');
-  sideClose.type = 'button';
-  sideClose.title = '收起参数栏';
-  sideHead.appendChild(sideClose);
-  const sideBody = el('div', 'side-body');
-  const sideHint = el('div', 'side-hint', '读取中…');
-  side.appendChild(sideHead);
-  side.appendChild(sideBody);
-  side.appendChild(sideHint);
-  content.appendChild(side);
-  node.appendChild(content);
+  // 「通道与参数」卡：上半是通道列表，下半是参数表单
+  // （原「通道」「参数设置」两张卡合并——参数总是作用于某一路，
+  //   分开放反而要在两处来回找，合并后一眼看全）
+  const paramsCard = makeCard('params', '通道与参数');
+  const channelsSection = el('div', 'param-section param-section-channels');
+  channelsSection.appendChild(channelsBox);
+  paramsCard.body.appendChild(channelsSection);
+
+  const paramsSection = el('div', 'param-section param-section-values');
+  paramsSection.appendChild(el('div', 'param-section-title', '参数'));
+  const paramsBody = el('div', 'param-body');
+  paramsBody.appendChild(el('div', 'panel-hint', '展开后读取模块参数'));
+  paramsSection.appendChild(paramsBody);
+  const params = el('pre', 'win-params', '读取中…');
+  paramsSection.appendChild(params);
+  const paramsStatus = el('div', 'param-status');
+  paramsSection.appendChild(paramsStatus);
+  paramsCard.body.appendChild(paramsSection);
+
+  // ---- 左参数栏 + 拖拽分隔线 + 右图表 ----
+  const sidebar = el('div', 'win-sidebar');
+  const splitter = el('div', 'win-splitter');
+  splitter.title = '拖动调整参数栏宽度';
+  const mainPane = el('div', 'win-main-pane');
+  const chartEl = el('div', 'win-chart');
+  mainPane.appendChild(chartEl);
+
+  sidebar.append(opsCard.el, paramsCard.el);
+  content.append(sidebar, splitter, mainPane);
+  body.appendChild(content);
+  node.appendChild(body);
   windowsEl.appendChild(node);
 
   const w = {
     key, el: node, chart: null, busy: false, busyCmd: false,
-    state: { minimized: false, maximized: false, sideOpen: sideOpenByDefault() },
+    settings: null, currentCid: null, settingsBusy: false,
+    paramBusy: false, settingsAt: 0,
+    // 活动栏状态：{open: 参数栏是否展开, view: 当前显示哪张卡}
+    rail: loadRailState(key),
+    state: { minimized: false, maximized: false },
     els: {
       title, state: title.querySelector('.win-state'), stats: statsMap, toolbar, chart: chartEl, params,
-      max: btnMax, paramsBtn: btnParams,
-      side: { box: side, head: sideHead, body: sideBody, hint: sideHint, close: sideClose },
+      rail: railBtns,
+      cards: { ops: opsCard, params: paramsCard },
+      paramsBody, paramsStatus,
+      max: btnMax,
       channels: { box: channelsBox, list: channelList, add: addChannelBtn },
+      sidebar, splitter, mainPane,
     },
   };
-  if (w.state.sideOpen) node.classList.add('side-open');
-  btnParams.classList.toggle('active', w.state.sideOpen);
+
+  // 参数栏宽度：拖拽分隔线调整，记进 localStorage 下次沿用
+  initSplitter(w);
 
   // 多通道交互
   addChannelBtn.addEventListener('click', () => addChannel(w, addChannelBtn));
-
-  // 参数侧边栏交互（标题栏按钮展开/收起，栏头 » 收起）
-  sideClose.addEventListener('click', () => toggleSidebar(w, false));
-  btnParams.addEventListener('click', () => toggleSidebar(w));
 
   // 交互
   btnMin.addEventListener('click', () => minimizeWindow(w));
   btnMax.addEventListener('click', () => toggleMaximize(w));
   btnClose.addEventListener('click', () => closeWindow(w));
   node.addEventListener('pointerdown', () => focusWindow(w), true);
+  // 恢复上次的活动栏状态（展开与否 + 显示哪张卡）
+  applyRailState(w);
+  if (w.rail.open && w.rail.view === 'params') loadSettings(w, w.currentCid);
   makeDraggable(w, bar);
   return w;
 }
@@ -597,6 +1017,313 @@ function makeDraggable(w, handle) {
   };
   handle.addEventListener('pointerup', stop);
   handle.addEventListener('pointercancel', stop);
+}
+
+/* ---------- 参数卡：按内核 schema 动态渲染 ---------- */
+async function loadSettings(w, cid) {
+  if (!isParamViewOpen(w) || w.settingsBusy) return;
+  w.settingsBusy = true;
+  try {
+    let url = `/api/modules/${encodeURIComponent(w.key)}/settings`;
+    if (cid !== undefined && cid !== null && cid !== '') {
+      url += `?channel_id=${encodeURIComponent(cid)}`;
+    }
+    const d = await api(url);
+    w.settings = d;
+    w.settingsAt = Date.now();
+    if (d.channel_id !== undefined && d.channel_id !== null) {
+      w.currentCid = d.channel_id;
+    } else {
+      // 当前通道被删除时回退到第一路，避免继续向已不存在的通道写参数
+      const first = (d.channels || [])[0];
+      const fallback = first ? first.id : null;
+      if (fallback !== null && w.currentCid !== fallback) {
+        w.currentCid = fallback;
+        w.settingsBusy = false;
+        return loadSettings(w, fallback);
+      }
+      w.currentCid = fallback;
+    }
+    renderSettings(w);
+  } catch (e) {
+    w.els.paramsBody.innerHTML = '';
+    w.els.paramsBody.appendChild(
+      el('div', 'panel-hint', '参数读取失败：' + e.message));
+  } finally {
+    w.settingsBusy = false;
+  }
+}
+
+/** 参数卡内有焦点时不重建表单，避免打断正在输入的值 */
+function paramsHasFocus(w) {
+  if (!isParamViewOpen(w)) return false;
+  const a = document.activeElement;
+  if (!a) return false;
+  return w.els.cards.params.el.contains(a) &&
+    /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(a.tagName);
+}
+
+/** 轮询/SSE 刷新时同步参数值：节流 2s，且不打断正在编辑的控件 */
+function maybeRefreshSettings(w) {
+  if (!isParamViewOpen(w) || w.settingsBusy || w.paramBusy) return;
+  if (paramsHasFocus(w)) return;
+  if (Date.now() - (w.settingsAt || 0) < 2000) return;
+  loadSettings(w, w.currentCid);
+}
+
+function setParamStatus(w, text, kind) {
+  const node = w.els.paramsStatus;
+  if (!node) return;
+  node.textContent = text || '';
+  node.className = 'param-status' + (kind ? ' ' + kind : '');
+}
+
+function paramValueText(v) {
+  if (v === undefined || v === null) return '';
+  return String(v);
+}
+
+function buildParamControl(w, field, values) {
+  const val = values[field.key];
+  if (field.type === 'select') {
+    const sel = document.createElement('select');
+    sel.className = 'param-input param-select';
+    (field.options || []).forEach((o) => {
+      const opt = document.createElement('option');
+      opt.value = String(o.value);
+      opt.textContent = o.label !== undefined ? o.label : String(o.value);
+      sel.appendChild(opt);
+    });
+    if (val !== undefined && val !== null) sel.value = String(val);
+    sel.addEventListener('change', () => saveParam(w, field, sel.value, sel));
+    return sel;
+  }
+  if (field.type === 'boolean') {
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'param-check';
+    cb.checked = !!val;
+    cb.addEventListener('change', () => saveParam(w, field, cb.checked, cb));
+    return cb;
+  }
+  const inp = document.createElement('input');
+  inp.type = 'number';
+  inp.className = 'param-input param-number';
+  if (field.min !== undefined) inp.min = String(field.min);
+  if (field.max !== undefined) inp.max = String(field.max);
+  if (field.step !== undefined) inp.step = String(field.step);
+  inp.value = paramValueText(val);
+  inp.addEventListener('change', () => {
+    const num = Number(inp.value);
+    if (!isFinite(num)) {
+      toast((field.label || field.key) + ' 需要数字');
+      inp.value = paramValueText(val);
+      return;
+    }
+    saveParam(w, field, num, inp);
+  });
+  return inp;
+}
+
+function buildParamField(w, field, values) {
+  const wrap = el('div', 'param-field');
+  if (field.type === 'points') {
+    wrap.appendChild(buildPointsEditor(w, field, values[field.key]));
+    if (field.hint) wrap.appendChild(el('div', 'param-hint', field.hint));
+    return wrap;
+  }
+  const row = el('div', 'param-row');
+  row.appendChild(el('span', 'param-label', field.label || field.key));
+  row.appendChild(buildParamControl(w, field, values));
+  if (field.unit) row.appendChild(el('span', 'param-unit', field.unit));
+  wrap.appendChild(row);
+  if (field.hint) wrap.appendChild(el('div', 'param-hint', field.hint));
+  return wrap;
+}
+
+/** pH 校准点表格：每组 [pH 值, ADC 原始值]，点数即校准模式 */
+function buildPointsEditor(w, field, points) {
+  const box = el('div', 'param-points-box');
+  const head = el('div', 'param-row');
+  head.appendChild(el('span', 'param-label', field.label || '校准点'));
+  const max = field.max_points || 3;
+  const list = el('div', 'param-points');
+  const add = el('button', 'conn-mini', '＋ 添加点');
+  add.type = 'button';
+  const reset = el('button', 'conn-mini', '载入默认');
+  reset.type = 'button';
+  const apply = el('button', 'conn-apply', '应用校准');
+  apply.type = 'button';
+  const rows = Array.isArray(points) ? points : [];
+
+  const syncAddState = () => {
+    add.disabled = list.querySelectorAll('.param-point-row').length >= max;
+  };
+
+  const addRow = (p) => {
+    if (list.querySelectorAll('.param-point-row').length >= max) {
+      toast('最多 ' + max + ' 组校准点');
+      return;
+    }
+    const r = el('div', 'param-point-row');
+    const ph = document.createElement('input');
+    ph.type = 'number';
+    ph.step = '0.01';
+    ph.className = 'param-input param-point';
+    ph.placeholder = field.ph_label || 'pH 值';
+    const adc = document.createElement('input');
+    adc.type = 'number';
+    adc.step = '1';
+    adc.className = 'param-input param-point';
+    adc.placeholder = field.adc_label || 'ADC 值';
+    if (p) { ph.value = String(p[0]); adc.value = String(p[1]); }
+    const del = el('button', 'conn-mini danger', '删除');
+    del.type = 'button';
+    del.addEventListener('click', () => {
+      r.remove();
+      syncAddState();
+    });
+    r.append(ph, adc, del);
+    r._ph = ph;
+    r._adc = adc;
+    list.appendChild(r);
+    syncAddState();
+  };
+
+  head.appendChild(add);
+  if (Array.isArray(field.default_points) && field.default_points.length) {
+    head.appendChild(reset);
+  }
+  head.appendChild(apply);
+  box.appendChild(head);
+
+  const cols = el('div', 'param-point-head');
+  cols.append(
+    el('span', 'param-point-col', field.ph_label || 'pH 值'),
+    el('span', 'param-point-col', field.adc_label || 'ADC 原始值'),
+    el('span', 'param-point-col param-point-col-op', '操作'));
+  box.appendChild(cols);
+  box.appendChild(list);
+  rows.slice(0, max).forEach(addRow);
+
+  add.addEventListener('click', () => addRow(null));
+  reset.addEventListener('click', () => {
+    list.innerHTML = '';
+    (field.default_points || []).slice(0, max).forEach(addRow);
+    syncAddState();
+  });
+  apply.addEventListener('click', () => {
+    const vals = [];
+    list.querySelectorAll('.param-point-row').forEach((r) => {
+      const ph = Number(r._ph.value);
+      const adc = Number(r._adc.value);
+      if (isFinite(ph) && isFinite(adc)) vals.push([ph, adc]);
+    });
+    if (!vals.length) {
+      toast('请至少填写一组校准点');
+      return;
+    }
+    saveParam(w, field, vals, apply);
+  });
+  syncAddState();
+  return box;
+}
+
+function settingsSignature(d) {
+  try {
+    return JSON.stringify([d.schema, d.values, d.channel_values,
+                           d.channels, d.channel_id]);
+  } catch (e) {
+    return String(Date.now());
+  }
+}
+
+function renderSettings(w) {
+  const d = w.settings;
+  const body = w.els.paramsBody;
+  if (!body || !d) return;
+  // 轮询/SSE 刷新时，若参数值没变则不重建表单，避免打断编辑与闪烁
+  const sig = settingsSignature(d);
+  if (w.settingsSig === sig) return;
+  w.settingsSig = sig;
+  body.innerHTML = '';
+  const schema = Array.isArray(d.schema) ? d.schema : [];
+  setParamStatus(w, '');
+  if (!schema.length) {
+    body.appendChild(el('div', 'panel-hint',
+      '该模块无专属参数；采样间隔请在通道卡调整。'));
+    return;
+  }
+  const hasChannel = schema.some((s) => s.scope === 'channel');
+  if (hasChannel) {
+    const row = el('div', 'param-row param-channel-row');
+    row.appendChild(el('span', 'param-label', '当前通道'));
+    const sel = document.createElement('select');
+    sel.className = 'param-input param-select';
+    (d.channels || []).forEach((ch) => {
+      const opt = document.createElement('option');
+      opt.value = String(ch.id);
+      opt.textContent = ch.name;
+      sel.appendChild(opt);
+    });
+    if (d.channel_id !== undefined && d.channel_id !== null) {
+      sel.value = String(d.channel_id);
+    }
+    sel.addEventListener('change', () => {
+      const cid = parseInt(sel.value, 10);
+      w.currentCid = isFinite(cid) ? cid : null;
+      loadSettings(w, w.currentCid);
+    });
+    row.appendChild(sel);
+    body.appendChild(row);
+  }
+  [['module', '模块参数', d.values || {}],
+   ['channel', '当前通道参数', d.channel_values || {}]].forEach(
+    ([scope, title, values]) => {
+      const fields = schema.filter((s) => s.scope === scope);
+      if (!fields.length) return;
+      body.appendChild(el('div', 'param-group-title', title));
+      fields.forEach((f) => body.appendChild(buildParamField(w, f, values)));
+    });
+}
+
+async function saveParam(w, field, value, ctrl) {
+  if (w.paramBusy) return;
+  w.paramBusy = true;
+  if (ctrl) ctrl.disabled = true;
+  if (w.els.paramsBody) w.els.paramsBody.classList.add('saving');
+  setParamStatus(w, '保存中…');
+  const payload = { key: field.key, value };
+  if (field.scope === 'channel' && w.currentCid !== null &&
+      w.currentCid !== undefined) {
+    payload.channel_id = w.currentCid;
+  }
+  try {
+    const d = await api(`/api/modules/${encodeURIComponent(w.key)}/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (d.schema) {
+      w.settings = Object.assign({}, w.settings, d);
+      w.settingsAt = Date.now();
+      renderSettings(w);
+    } else {
+      await loadSettings(w, w.currentCid);
+    }
+    setParamStatus(w, d.message || '已保存', 'ok');
+    toast(d.message || ((field.label || field.key) + ' 已保存'));
+    scheduleOverview();
+  } catch (e) {
+    setParamStatus(w, '保存失败：' + e.message, 'err');
+    toast('参数保存失败：' + e.message);
+    w.settingsSig = null;   // 强制回读并重建，丢弃未生效的输入
+    await loadSettings(w, w.currentCid);
+  } finally {
+    w.paramBusy = false;
+    if (w.els.paramsBody) w.els.paramsBody.classList.remove('saving');
+    if (ctrl && ctrl.isConnected) ctrl.disabled = false;
+  }
 }
 
 /* ---------- 任务栏窗口按钮 ---------- */
@@ -738,8 +1465,7 @@ function onKernelEvent(ev) {
       ((ev.data && ev.data.message) || '未知错误'));
   }
   if (kind === 'channels_changed' || kind === 'collection_changed' ||
-      kind === 'channel_state' || kind === 'params_changed' ||
-      kind === 'error') {
+      kind === 'channel_state' || kind === 'error') {
     scheduleOverview();
   }
   if (ev.key) scheduleWindowRefresh(ev.key);
@@ -804,10 +1530,10 @@ async function refreshWindow(w) {
     w.els.stats.ylabel.textContent = yLabel || '—';
     renderControls(w, snap.actions || []);
     syncChannels(w, snap, snap.connection);
-    syncParams(w, snap);
     w.els.params.textContent = typeof snap.params === 'string'
       ? snap.params
       : JSON.stringify(snap.params || {}, null, 1);
+    maybeRefreshSettings(w);
     drawChart(w, series.points || [], snap.x_label, yLabel, series.channels || []);
     syncWindowStates();
   } catch (e) {
@@ -833,16 +1559,20 @@ const ACTION_LABEL = {
 };
 
 function renderControls(w, actions) {
-  const key = actions.join(',');
+  // 只保留无参数控制动作；set_unit / set_mode / set_calibration 等设置项
+  // 由参数卡负责，避免点击后因缺少参数而失败
+  const buttons = actions.filter(
+    (a) => Object.prototype.hasOwnProperty.call(ACTION_LABEL, a));
+  const key = buttons.join(',');
   if (w.els.toolbar.dataset.actions === key) return;
   w.els.toolbar.dataset.actions = key;
   w.els.toolbar.innerHTML = '';
-  if (!actions.length) {
+  if (!buttons.length) {
     w.els.toolbar.appendChild(el('span', 'panel-hint', '该模块无可用控制动作'));
     return;
   }
-  actions.forEach((a) => {
-    const btn = el('button', 'ctrl-btn', ACTION_LABEL[a] || a);
+  buttons.forEach((a) => {
+    const btn = el('button', 'ctrl-btn', ACTION_LABEL[a]);
     btn.type = 'button';
     btn.addEventListener('click', () => sendAction(w, a, btn));
     w.els.toolbar.appendChild(btn);
@@ -1076,147 +1806,6 @@ function removeChannel(w, ch, btn) {
     'DELETE', null, btn);
 }
 
-/* ---------- 实验参数侧边栏 ----------
-   字段完全由内核 param_schema 描述（键/标签/类型/范围/选项/单位），
-   前端不认识任何具体传感器；写入统一走 POST /params，由内核按同一份
-   schema 校验，再广播 EVENT_PARAMS_CHANGED 让桌面 GUI 回填控件。 */
-function sideOpenByDefault() {
-  try {
-    const v = localStorage.getItem(SIDE_KEY);
-    if (v !== null) return v === '1';
-  } catch (e) { /* localStorage 不可用：按屏宽兜底 */ }
-  return window.innerWidth >= 900;   // 手机等窄屏默认收起，先把图表留足
-}
-
-function toggleSidebar(w, open) {
-  const next = open === undefined ? !w.state.sideOpen : !!open;
-  if (next === w.state.sideOpen) return;
-  w.state.sideOpen = next;
-  w.el.classList.toggle('side-open', next);
-  if (w.els.paramsBtn) w.els.paramsBtn.classList.toggle('active', next);
-  try { localStorage.setItem(SIDE_KEY, next ? '1' : '0'); } catch (e) { /* 忽略 */ }
-  // 侧栏占宽变化后容器尺寸变了，ECharts 不会自己感知
-  if (w.chart) setTimeout(() => { if (w.chart) w.chart.resize(); }, 220);
-}
-
-/** 按 schema 字段描述创建一个输入控件（number / select / switch） */
-function paramControl(field) {
-  let input;
-  if (field.type === 'select') {
-    input = document.createElement('select');
-    (field.options || []).forEach((o) => {
-      const opt = document.createElement('option');
-      opt.value = String(o.value);
-      opt.textContent = o.label !== undefined ? String(o.label) : String(o.value);
-      input.appendChild(opt);
-    });
-  } else if (field.type === 'switch') {
-    input = document.createElement('input');
-    input.type = 'checkbox';
-  } else {
-    input = document.createElement('input');
-    input.type = 'number';
-    if (field.min !== undefined) input.min = field.min;
-    if (field.max !== undefined) input.max = field.max;
-    input.step = field.step !== undefined ? field.step : 'any';
-  }
-  input.className = 'param-input' + (field.type === 'switch' ? ' param-check' : '');
-  return input;
-}
-
-function makeParamField(w, field) {
-  const row = el('div', 'param-row');
-  const label = el('label', 'param-label', field.label || field.key);
-  if (field.help) label.title = field.help;
-  row.appendChild(label);
-  const line = el('div', 'param-line');
-  const input = paramControl(field);
-  line.appendChild(input);
-  if (field.unit) line.appendChild(el('span', 'param-unit', field.unit));
-  row.appendChild(line);
-  if (field.help) row.appendChild(el('div', 'param-help', field.help));
-  input.addEventListener('change', () => commitParam(w, field, input));
-  return { row, input, field };
-}
-
-/** 把内核当前值回填到控件；正在编辑（有焦点）的控件不抢 */
-function applyParamValue(entry, value) {
-  if (value === undefined || value === null) return;
-  const input = entry.input;
-  if (document.activeElement === input) return;
-  if (entry.field.type === 'switch') {
-    input.checked = !!value;
-  } else if (String(input.value) !== String(value)) {
-    input.value = String(value);
-  }
-}
-
-/** 与窗口数据同频刷新：schema 变了才重建控件，否则只回填值 */
-function syncParams(w, snap) {
-  const side = w.els.side;
-  if (!side) return;
-  const schema = Array.isArray(snap.param_schema) ? snap.param_schema : [];
-  const values = (snap.param_values && typeof snap.param_values === 'object')
-    ? snap.param_values : {};
-  const sig = schema.map((f) => f.key).join(',');
-  if (w._paramSig !== sig) {
-    w._paramSig = sig;
-    side.body.innerHTML = '';
-    w._paramEntries = [];
-    schema.forEach((f) => {
-      const entry = makeParamField(w, f);
-      w._paramEntries.push(entry);
-      side.body.appendChild(entry.row);
-    });
-    if (!schema.length) {
-      side.body.appendChild(el('div', 'param-help', '该模块暂无可调参数'));
-    }
-  }
-  (w._paramEntries || []).forEach((entry) => {
-    applyParamValue(entry, values[entry.field.key]);
-  });
-  if (side.hint) {
-    side.hint.textContent = schema.length
-      ? '修改后立即写入内核，桌面端同步刷新'
-      : '该模块暂无可调参数';
-  }
-}
-
-/** 提交一个参数：写内核 → 回读真实值（失败也回读，避免界面与内核不一致） */
-async function commitParam(w, field, input) {
-  let value;
-  if (field.type === 'switch') {
-    value = input.checked;
-  } else if (field.type === 'select') {
-    const hit = (field.options || [])
-      .find((o) => String(o.value) === String(input.value));
-    value = hit ? hit.value : input.value;
-  } else {
-    const raw = input.value.trim();
-    if (raw === '') { refreshWindow(w); return; }
-    value = Number(raw);
-    if (!isFinite(value)) {
-      toast((field.label || field.key) + ' 必须是数字');
-      refreshWindow(w);
-      return;
-    }
-  }
-  input.disabled = true;
-  try {
-    const d = await api(`/api/modules/${encodeURIComponent(w.key)}/params`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ params: { [field.key]: value } }),
-    });
-    toast(d.message || '参数已更新');
-  } catch (e) {
-    toast('参数未保存：' + e.message);
-  } finally {
-    input.disabled = false;
-    await refreshWindow(w);
-  }
-}
-
 async function sendCommand(w, action, params, btn) {
   if (w.busyCmd) return;
   w.busyCmd = true;
@@ -1389,7 +1978,7 @@ async function probeAuth() {
   } catch (e) {
     throw new Error('无法连接数据接口');
   }
-  if (resp.status === 401) return { ok: false, auth_enabled: true };
+  if (resp.status === 401) return { ok: false, scope: 'auth', auth_required: true };
   if (!resp.ok) throw new Error('HTTP ' + resp.status);
   return resp.json();
 }
@@ -1428,11 +2017,25 @@ async function doLogin() {
 
 /** 登录放行后：同步密钥 UI 并启动数据轮询 */
 function enterDashboard() {
+  authScope = 'auth';
   tokenInput.value = getToken();
   updateAuthUI();
-  setTokenHint('已保存密钥 ' + maskToken(getToken()) + '，写操作（开始/停止采集等）已可用', 'ok');
+  if (getToken()) {
+    setTokenHint('已保存密钥 ' + maskToken(getToken()) + '，局域网访问已通过校验', 'ok');
+  }
   startPolling();
   refreshOverview();
+}
+
+/** 本机回环 / 局域网免密钥：不显示任何密钥 UI，直接进桌面 */
+function enterDashboardNoAuth(scope) {
+  authScope = scope || 'loopback';
+  closeLogin();
+  updateAuthUI();
+  setTokenHint(authScope === 'loopback'
+    ? '本机访问免密钥：读写均可直接操作（局域网设备才需要密钥）'
+    : '局域网访问鉴权已关闭：读写操作均无需密钥');
+  startPolling();
 }
 
 function startPolling() {
@@ -1440,8 +2043,12 @@ function startPolling() {
   pollingStarted = true;
   refreshOverview();
   refreshWebSettings();          // 字体设置：进桌面后拉一次并填充下拉框
+  refreshLogSettings();          // 运行日志设置：进桌面后拉一次
   startEventStream();            // 实时推送：任一端的修改立即反映到各端
   setInterval(refreshOverview, POLL_OVERVIEW_MS);
+  // 局域网/鉴权状态：桌面端改了也要同步过来（比 refreshWebSettings 轻，
+  // 只在真变了的时候才去拉完整设置）
+  setInterval(pollLanState, POLL_OVERVIEW_MS);
   setInterval(() => {
     if (document.hidden) return;
     // SSE 正常且刚收到事件时跳过：事件已触发定向刷新，避免重复请求
@@ -1475,6 +2082,13 @@ function bindEvents() {
   });
   // 外观：字体下拉框（切换即写服务端）
   if (fontSelectEl) fontSelectEl.addEventListener('change', onFontChange);
+  // 运行日志：开关 / 详细度 / 最大条数 / 下载
+  if (logSwitchEl) logSwitchEl.addEventListener('change', () => onLogChange('switch'));
+  if (logLevelEl) logLevelEl.addEventListener('change', () => onLogChange('level'));
+  if (logMaxEl) logMaxEl.addEventListener('change', () => onLogChange('max'));
+  if (logDownloadEl) logDownloadEl.addEventListener('click', onLogDownload);
+  // 局域网访问开关（切换即重启服务重新绑定网卡）
+  if (lanSwitchEl) lanSwitchEl.addEventListener('change', onLanChange);
   // 登录页
   loginSubmitBtn.addEventListener('click', doLogin);
   loginInput.addEventListener('keydown', (e) => {
@@ -1521,7 +2135,13 @@ function bindEvents() {
   });
 }
 
-/** 启动门卫：先探测鉴权，再决定进桌面还是拦在登录页 */
+/** 启动门卫：先探测鉴权档位，再决定进桌面还是拦在登录页
+ *
+ * 服务端按「请求来源」判定鉴权：
+ *   loopback —— 本机回环，读写免密钥，直接进
+ *   off      —— 局域网 + 用户关闭鉴权，同样免密钥
+ *   auth     —— 局域网 + 鉴权开启，必须带对密钥，否则登录页
+ */
 async function startup() {
   updateClock();
   setInterval(updateClock, 1000);
@@ -1536,15 +2156,12 @@ async function startup() {
     showLogin('无法连接数据接口：' + e.message);
     return;
   }
-  if (!auth.auth_enabled) {        // 鉴权关闭：免登录直接进
-    closeLogin();
-    authDot.className = 'dot ok';
-    authText.textContent = '鉴权已关闭';
-    authBtn.title = '服务未开启访问鉴权，所有操作无需密钥';
-    setTokenHint('服务未开启访问鉴权：读、写操作均无需密钥');
-    startPolling();
+  const scope = auth.scope || (auth.auth_enabled ? 'auth' : 'off');
+  if (scope !== 'auth') {          // 本机回环 / 鉴权关闭：免登录直接进
+    enterDashboardNoAuth(scope);
     return;
   }
+  authScope = 'auth';
   if (auth.ok) {                   // 已带正确密钥（URL / 上次保存）
     closeLogin();
     enterDashboard();
@@ -1553,7 +2170,7 @@ async function startup() {
     }
     return;
   }
-  showLogin();                     // 鉴权开启且无有效密钥 → 登录页
+  showLogin();                     // 局域网 + 鉴权开启且无有效密钥 → 登录页
 }
 
 startup();

@@ -76,7 +76,7 @@ module_loader.py 模块与插件扫描加载（不含 UI）
 |------|--------|
 | 静态表单标签（「连接方式:」） | `BodyLabel` |
 | 次要说明 / 统计小字（原先硬编码 `#666` 的灰色小字） | `CaptionLabel`（不设硬编码颜色） |
-| 数字输入 | `SpinBox` / `DoubleSpinBox` |
+| 数字输入 | **`from core_ui import SpinBox, DoubleSpinBox`**（见下方警告，**不要**从 `qfluentwidgets` 导入） |
 | 模式开关 | `SwitchButton`，信号是 `checkedChanged`（**不是** `toggled`） |
 | 普通卡片（连接控制 / 参数 / 实时数据 / 操作按钮） | `core_ui.FluentCard` |
 | 图表卡（需要全屏 / 浮动面板） | `core_ui.CollapsibleCard` |
@@ -84,6 +84,29 @@ module_loader.py 模块与插件扫描加载（不含 UI）
 | 滚动区 / 页面背景 | `scroll_area_style()` / `page_bg_style()` |
 
 **不要**再拼 `QWidget#card QLabel { color: ... }` 这类硬编码样式，Fluent 组件本身已随主题变色。
+
+> ⚠️ **数字框必须从 `core_ui` 导入**，不能直接 `from qfluentwidgets import SpinBox`。
+>
+> 内嵌的 qfluentwidgets 1.11.3 有个缺陷：`SpinBoxBase.__init__` 只建了
+> `hBoxLayout`，`InlineSpinBoxBase.__init__` 只往里加了两个 `SpinButton`，
+> **`lineEdit` 从未加入布局**，因此文字区宽度恒为 1px —— 界面表现为
+> 「只有上下箭头、看不见数字」，而且库样式表还设了
+> `padding: 0px 80px 0 10px` 进一步压缩可用宽度。
+>
+> `core_ui` 里定义了 `_SpinTextFix` Mixin 并用同名类覆盖导出修复版
+> （`class SpinBox(_SpinTextFix, _LibSpinBox)`），在 `resizeEvent` /
+> `showEvent` / `setValue` 后重新定位文字区。**所有模块与 `main.py`
+> 都已改为从 `core_ui` 导入**，新增模块照做即可。
+>
+> 排查方法：控件显示后检查 `spin.lineEdit().width()`，正常应 > 40px，
+> 若为 1 就说明用错了导入源。（未显示的控件几何未布局，w 也可能是 1，
+> 这是正常的 —— 必须 `show()` 之后再判断。）
+>
+> **宽度还要够放下文字**：修复版已按「数值 + 后缀」的像素宽度重写了
+> `sizeHint` / `minimumSizeHint`，但如果你在模块里 `setFixedWidth()` 写死
+> 一个偏小的值，仍然会截断（如 `1.00 x` 需要 84px 文字区，对应控件约
+> 164px）。写死宽度前请先量一下：文字区需要 ≈ `fontMetrics()
+> .horizontalAdvance(最长内容)`，控件宽度 ≈ 文字区 + 78。
 
 ### 2.5 内核 / View 分离（新模块必须遵守）
 
@@ -161,6 +184,31 @@ uv run pyinstaller --noconfirm PhysChem-DigitizerP.spec
 - 传感器模块由 `importlib` 按 `__file__` 相对路径动态加载，PyInstaller 静态分析发现不了，**必须在 spec 的 `datas` 里作为数据文件收集**。
 - `flaskserver/` 数据接口插件依赖 **`flask`（可选依赖）**，已在 `requirements.txt` / `pyproject.toml` 中列出。插件顶层**绝不** `import flask`，用 `importlib.util.find_spec` 延迟探测；未装时主页「数据接口」卡片灰显、不监听端口，主程序行为完全不变。打包时该目录同样整目录收集，并对 `flask` 做 `hiddenimports` 兜底（见 `PhysChem-DigitizerP.spec`）。
 - 无自动化测试、无 CI/CD、无 lint / 类型检查配置。`test_serial.py` 只是手动诊断工具。
+
+### 5.1 组件库内嵌（重要）
+
+WinUI3 组件库**已随源码内嵌**，不是 pip 依赖：
+
+```text
+src/qfluentwidgets/     # PySide6-Fluent-Widgets 1.11.3（GPLv3）
+src/qframelesswindow/   # PySideSix-Frameless-Window 0.8.2（LGPLv3，FluentWindow 依赖）
+src/darkdetect/         # darkdetect 0.8.0（BSD-3，主题「跟随系统」依赖）
+src/_vendor/            # 三个库的许可证原文 + 来源说明
+src/_vendor_boot.py     # 加载引导：优先内嵌，缺失回退已安装
+```
+
+硬性约定：
+
+- **`import qfluentwidgets` 之前必须先 `import _vendor_boot`**。`main.py` 与
+  `core_ui.py` 已在顶部导入；新增的独立入口脚本也要照做，否则内嵌副本可能
+  与 pip 已装版本混用（版本不匹配会崩）。
+- **不要**把 `PySide6-Fluent-Widgets` 加回 `requirements.txt` / `pyproject.toml`
+  的依赖列表——那会让用户又多装一份，违背内嵌的初衷。
+- **不要删** `src/qfluentwidgets/`（尤其 `_rc/`，FluentIcon 的 SVG/QSS 资源都在里面）。
+- 升级组件库：拷新目录覆盖三个包，删掉其中的 `__pycache__` / `*.pyc`，
+  同步更新 `src/_vendor/README.md` 的版本号与许可证文件。
+- 打包时 spec 会走 `src/qfluentwidgets` 整目录收集；内嵌目录缺失才回退
+  `collect_data_files('qfluentwidgets')`（见 spec 里的 `_vendored_qfw` 分支）。
 
 ## 6. 约定
 

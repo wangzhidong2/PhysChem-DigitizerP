@@ -89,7 +89,8 @@ ACTION_SPECS = {
                    'theoretical_slope_mv': '单点校准时的理论斜率，mV/pH',
                    'channel_id': '可选'}},
     'tare': {'desc': '去皮 / 置零（以当前读数为零点）', 'params': {'channel_id': '可选'}},
-    'zero_cal': {'desc': '电流模块零校准', 'params': {}},
+    'zero_cal': {'desc': '零点校准（以当前读数为零点；温度模块可选 channel_id）',
+                 'params': {}},
     'set_mode': {'desc': '切换测量模式', 'params': {'mode': 'str'}},
     'set_unit': {'desc': '切换显示单位', 'params': {'unit': 'str'}},
     'set_rms_window': {'desc': '设置有效值窗口', 'params': {'window': 'int'}},
@@ -308,9 +309,14 @@ class HttpBackend(Backend):
     def health(self):
         d = self._req('/api/health', timeout=5)
         d['backend'] = self.kind
-        if d.get('auth_enabled') and not self.token:
-            d['warning'] = ('上位机已开启鉴权，但未设置 PCD_TOKEN：'
-                            '读操作可用，所有写操作会返回 unauthorized')
+        # 服务端按来源判定鉴权：本机回环免密钥，只有局域网来源才需要令牌。
+        # 老版本只有 auth_enabled，没有 auth_required，故这里兼容两种字段。
+        needs = d.get('auth_required')
+        if needs is None:
+            needs = bool(d.get('auth_enabled'))
+        if needs and not self.token:
+            d['warning'] = ('上位机对局域网访问开启了鉴权，但未设置 PCD_TOKEN：'
+                            '写操作会返回 unauthorized')
         return d
 
     def modules(self):
@@ -402,42 +408,21 @@ class LocalBackend(Backend):
         if src not in sys.path:
             sys.path.insert(0, src)
         import core
-        if not self._log_enabled:
-            core.setup_logging(enabled=False)
-        redirect_logs_to_stderr()
         import module_loader
+        redirect_logs_to_stderr()
         self._core = core
         self._module_loader = module_loader
-        self._registry = core.KernelRegistry()
 
         if not os.path.isdir(self._dir):
             raise BackendError('sensors_dir_missing',
                                '找不到传感器目录: %s' % self._dir,
                                hint='设置 PCD_SENSORS_DIR 指向 src/sensors')
-        for sub in sorted(os.listdir(self._dir)):
-            d = os.path.join(self._dir, sub)
-            if not os.path.isdir(d):
-                continue
-            for py in sorted(glob.glob(os.path.join(d, '*.py'))):
-                base = os.path.basename(py)
-                if base.startswith('_') or base.startswith('test'):
-                    continue
-                meta = module_loader.parse_module_meta(py)
-                if not meta or not meta.get('kernel'):
-                    continue
-                cls = module_loader.load_module_kernel(py, meta)
-                if cls is None:
-                    continue
-                try:
-                    kernel = cls()
-                except Exception as e:
-                    raise BackendError('kernel_init_failed',
-                                       '内核 %s 初始化失败: %s' % (cls.__name__, e))
-                key = meta.get('key') or getattr(kernel, 'key', '') or base[:-3]
-                self._registry.register(key, meta['name'], kernel)
-
-        if not self._registry.keys():
-            raise BackendError('no_modules', '没有发现任何可用的传感器内核',
+        try:
+            # 与 headless.py 共用同一套「只加载内核、不 import View」的逻辑
+            self._registry = module_loader.build_registry(
+                sensors_dir=self._dir, log_enabled=self._log_enabled)
+        except RuntimeError as e:
+            raise BackendError('no_modules', str(e),
                                hint='确认 PCD_SENSORS_DIR 下有含 "# kernel:" 的模块文件')
 
     # ---- 接口 ----

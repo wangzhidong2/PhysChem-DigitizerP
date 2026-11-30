@@ -72,15 +72,20 @@ source .venv/bin/activate
 
 依赖库
 
+> **组件库已内嵌，不用再装**：WinUI3 风格组件库 `qfluentwidgets` 及其依赖
+> `qframelesswindow`、`darkdetect` 已随源码放在 [`src/`](src/) 下（约 4 MB），
+> 克隆仓库后**零安装即可运行**。来源、版本与许可证见
+> [`src/_vendor/README.md`](src/_vendor/README.md)。
+
 | 库 | 版本 | 用途 |
 |----|------|------|
-| **PySide6** | ≥6.4.0 | 图形界面框架 |
-| **PySide6-Fluent-Widgets** | — | WinUI3 风格组件库 |
+| **PySide6** | ≥6.4.0 | 图形界面框架（唯一需要安装的 UI 依赖） |
 | **pyserial** | ≥3.5 | 串口通信（可选依赖，未安装时串口功能优雅降级，模拟器模式不受影响） |
 | **matplotlib** | ≥3.5.0 | 数据可视化（默认绘图引擎，与 pyqtgraph 至少安装其一） |
 | **pyqtgraph** | ≥0.13.0 | 高性能交互式绘图（与 matplotlib 至少安装其一） |
 | **numpy** | ≥1.21.0 | 数值计算 |
 | **flask** | ≥3.0 | 数据接口插件 flaskserver/（可选依赖，未安装时主页「数据接口」卡片灰显，程序照常运行） |
+| ~~PySide6-Fluent-Widgets~~ | — | **已内嵌**，无需安装（见上） |
 
 ```bash
 pip install PySide6 numpy
@@ -88,14 +93,12 @@ pip install PySide6 numpy
 pip install pyserial
 # 绘图引擎（matplotlib / pyqtgraph 至少安装其一）
 pip install matplotlib pyqtgraph
-# WinUI3 风格组件库（必需）
-pip install PySide6-Fluent-Widgets
 # 可选（数据接口插件 flaskserver/，供 AI Agent / 浏览器仪表盘）:
 pip install flask
 ```
 或者
 ```bash
-pip install PySide6 PySide6-Fluent-Widgets numpy pyserial matplotlib pyqtgraph flask
+pip install PySide6 numpy pyserial matplotlib pyqtgraph flask
 ```
 或者，项目根目录已提供[requirements.txt](requirements.txt)，包含所有必需与可选依赖。
 在项目根目录打开终端，执行：
@@ -105,13 +108,25 @@ pip install -r requirements.txt
 如果你所在的shell（powershell）不支持一次输入多个模块，依次输入以下命令
 ```powershell
 pip install PySide6
-pip install PySide6-Fluent-Widgets
 pip install numpy
 pip install pyserial
 pip install pyqtgraph
 pip install matplotlib
 pip install flask
 ```
+
+#### 组件的两种来源：优先内嵌，缺失自动回退
+
+启动时的加载引导（[`src/_vendor_boot.py`](src/_vendor_boot.py)）会按这个顺序取库：
+
+| 情况 | 行为 |
+|---|---|
+| `src/qfluentwidgets` 等目录存在（默认） | **用内嵌副本**，与装没装 pip 包无关 |
+| 内嵌目录被删掉，但 pip 装过 | **自动回退**用已安装的那份，程序照常启动 |
+| 两者都没有 | 启动时报错并提示装哪个包 |
+
+所以想用新版组件库调试时，可以直接 `pip install -U PySide6-Fluent-Widgets`
+再把 `src/` 里那三个目录临时挪走，程序就会用新版；想回到内嵌版挪回来即可。
 #### 3.2.4.用 uv 一键管理环境（推荐，可选）
 
 项目根目录已提供 `pyproject.toml`（依赖清单）。如果你用 [uv](https://docs.astral.sh/uv/)（Rust 写的极速 Python 包管理器），**不必手工建虚拟环境、也不必逐条 pip**——一条命令搞定：
@@ -223,6 +238,7 @@ xvfb-run -a python ./src/main.py
 | 超声波位移 | HC-SR04 | ESP32 / ESP8266 / ESP32-S3 | 物理 |[使用说明](src/sensors/ultrasonic/README.md) |
 | 超声波速度 | HC-SR04 | （共享上述固件） | 物理 | [使用说明](src/sensors/ultrasonic/README.md) |
 | pH 传感器 | SEN0161 | ESP32-S3 | 化学 | [使用说明](src/sensors/ph/README.md) |
+| 温度传感器 | DS18B20 | ESP32-S3 | 物理 | [使用说明](src/sensors/temperature/README.md) |
 | 力/质量传感器 | HX711 | ESP32-S3 | 物理 | [使用说明](src/sensors/force/README.md) |
 | 电压传感器 | ESP32 ADC / HX711等AD转换模块 | ESP32-S3 | 物理 |  [使用说明](src/sensors/voltage/README.md) |
 | 电流传感器 | ACS712 | ESP32-S3 | 物理 |  [使用说明](src/sensors/current/README.md) |
@@ -270,6 +286,15 @@ PhysChem-DigitizerP/
     ├── core.py                 # 公共内核（纯 Python）：日志 / 配置 / 串口与模拟器传输 / 事件 / SensorKernel / KernelRegistry
     ├── core_ui.py              # 公共 UI：主题字体 / 样式 / ChartPanel / 通用控件对话框
     ├── module_loader.py        # 传感器模块与插件扫描加载
+    ├── _vendor_boot.py         # 组件库加载引导：优先内嵌、缺失回退已安装（见 3.2.3）
+    ├── qfluentwidgets/         # 内嵌 WinUI3 组件库（GPLv3，随源码分发，约 4 MB）
+    ├── qframelesswindow/       # 内嵌无边框窗口库（LGPLv3，FluentWindow 依赖）
+    ├── darkdetect/             # 内嵌深色模式探测（BSD-3，主题「跟随系统」依赖）
+    ├── _vendor/                # 内嵌库的来源说明与许可证原文
+    │   ├── README.md                       # 各库版本、来源、用途与维护须知
+    │   ├── qfluentwidgets-LICENSE.txt      # GPLv3 原文
+    │   ├── qframelesswindow-LICENSE.txt    # LGPLv3 原文
+    │   └── darkdetect-LICENSE.txt          # BSD-3 原文
     ├── test_serial.py          # 串口连接测试工具
     ├── sensor_config.json      # 传感器校准配置（运行时自动生成，.gitignore）
     ├── app_config.json         # 应用配置（主题/字体/引擎/置顶/日志等，运行时生成，.gitignore）
@@ -285,8 +310,8 @@ PhysChem-DigitizerP/
     │       ├── gitee.svg       # 主页与设置页 Gitee logo
     │       └── gitcode.svg     # 主页与设置页 GitCode logo
     ├── flaskserver/            # 数据接口插件（HTTP + 浏览器仪表盘 + MCP，见 6.10）
-    │   ├── __init__.py         # 插件生命周期（启停/密钥/可用性探测）
-    │   ├── server.py           # Flask 路由：REST API + 字体托管 + 静态仪表盘
+    │   ├── __init__.py         # 插件生命周期（启停/局域网令牌/可用性探测）
+    │   ├── server.py           # Flask 路由：REST API + 来源级鉴权 + 字体托管 + 静态仪表盘
     │   ├── mcp_server.py       # MCP stdio 代理（供 AI Agent 调用，需单独装 mcp）
     │   ├── README.md           # 插件接口文档（端点一览 / curl 示例 / MCP 配置）
     │   └── web/                # 仪表盘前端（零构建、零 CDN，离线可用）
@@ -385,7 +410,7 @@ python ./src/main.py
 - 安装后重启程序即可恢复串口连接功能
 
 ### 6.7.AI 分析实验。
->后面我想搞MCP，让OpenCode，DSH等等agent调用，不过还有一段时间。对话式AI肯定不如Agent框架。
+> 想要让 Agent 自主完成采集与分析（而不只是对话式问答），见 6.11：本项目已提供 MCP 服务，Claude / Cursor / OpenCode / DSH 等客户端可直接接入。
 
 采集到数据后，点击图表卡右上角「**AI分析实验**」，可填写本次实验的**实验名称、实验目的、实验条件与备注（均为选填，留空直接开始）**——信息按模块记住，下次进入自动预填；确认后进入对话窗口：
 
@@ -425,18 +450,79 @@ python ./src/main.py
 > - **数据记录区与原始数据读数固定使用等宽字体**（Cascadia Code），不随此项切换——等宽才能保证数字对齐。
 > - 图表坐标轴文字会跟随新字体重绘。
 
+### 6.9.1.无头模式（无 GUI，仅浏览器访问）
+
+不想装 / 装不了 Qt（服务器、Docker、树莓派、无显示器环境）时，可以只启动内核 + HTTP 数据接口，用浏览器访问仪表盘——这就是**无头模式**。入口是 `src/headless.py`，**完全不 import PySide6 / qfluentwidgets / core_ui**，内核加载与 MCP 的 local 后端共用同一套逻辑（只加载 `_kernel*.py`，不碰 View 文件）。
+
+```bash
+pip install flask        # 无头模式下 flask 是必需依赖（不再是可选插件）
+```
+
+三种启动方式，效果完全一样（工作目录都必须是项目根目录）：
+
+```bash
+python src/headless.py        # 直接跑无头入口
+python src/main.py headless   # 给主程序加 headless 参数，会在导入 Qt 之前分流到无头
+python src/start.py           # 交互式启动器：菜单选 1) GUI 或 2) 无头
+python src/start.py headless  # 启动器带参数，跳过菜单直接进无头
+python src/start.py gui       # 同理直接进 GUI
+```
+
+> `start.py` 是零第三方依赖的启动器，用它拉起 GUI 或无头时用**独立子进程**，两套 import（Qt / Flask）互不污染。直接双击 `start.py` 也能用。
+
+启动后浏览器打开 `http://127.0.0.1:8765`，界面与桌面端的网页仪表盘完全一致（实时曲线、模块控制、连接管理、参数卡）。MCP 仍可接：`PCD_BACKEND=http PCD_API_BASE=http://127.0.0.1:8765` 指向本服务即可，Agent 与浏览器操作的是同一份内核状态。
+
+**终端交互命令**：在终端直接敲命令即可（stdin 是终端时自动启用，`PCD_INTERACTIVE=1/0` 可强制开/关）：
+
+```
+status                             服务与鉴权状态
+modules                            模块列表（key / 连接 / 采集 / 点数）
+collect <key> <start|stop|toggle>  启停采集
+lan on|off|status                  开关局域网访问（重新绑定监听地址）
+token                              显示密钥状态（不回读明文）
+token regen                        重生局域网密钥并打印到终端
+help / quit                        帮助 / 退出
+```
+
+局域网访问可在 **CLI**（`lan on` / `lan off`）和 **WebUI**（开始菜单 → 局域网访问开关）两处切换，效果一致：服务会在约 0.5 s 内重新绑定 `127.0.0.1` ↔ `0.0.0.0`，端口不变，令牌按需生成。
+
+启动时终端会打印局域网地址与访问密钥；`token regen` 可随时换密钥并把新值打到终端（网页端 `/api/token/regenerate` 走同一套逻辑）。非交互场景（如 Docker 日志、`start.py` 子进程）自动退化为纯服务模式，按 `Ctrl+C` 退出。
+
+**环境变量**（都不设就是本机回环、免密钥）：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PCD_HEADLESS_HOST` | `127.0.0.1` | 设 `0.0.0.0` 允许局域网设备访问 |
+| `PCD_HEADLESS_PORT` | `8765` | 端口 |
+| `PCD_TOKEN` | 空 | 局域网令牌；回环访问永远免密钥。局域网开启鉴权但没设时会自动生成并打印在控制台 |
+| `PCD_AUTH` | `1` | 局域网是否鉴权：`0` 表示关闭（同网段免令牌，仅限可信网络） |
+| `PCD_CORS` | `0` | 是否允许跨域 |
+| `PCD_SENSORS_DIR` | `src/sensors` | 传感器目录 |
+| `PCD_LOG` | `0` | 设为 `1` 打开内核详细日志 |
+| `PCD_INTERACTIVE` | 自动 | 强制交互命令控制台：`1` 开 / `0` 关；缺省按 stdin 是否终端判断 |
+
+局域网示例（控制台会打印局域网地址与密钥）：
+
+```bash
+PCD_HEADLESS_HOST=0.0.0.0 PCD_TOKEN=mysecret python src/headless.py
+# 局域网设备访问 http://<本机IP>:8765，地址栏带 ?token=mysecret
+```
+
+> 无头模式与桌面端**不要同时连同一个串口**：串口是独占资源。要么只跑无头服务，要么桌面端开着时用 `http` 后端让两者共享同一份状态（见 6.11）。网页字体设置用默认值（无头不加载 `core_ui`），但**运行日志设置会持久化到 `app_config.json`**，与桌面端共用；令牌重生只在本次运行有效。
+
 ### 6.10.数据接口与浏览器仪表盘（flaskserver）
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/f90dec07-d72d-49e6-b33b-defa0a472f4f/image.png 'image.png')
 把实验数据开放给 **AI Agent**（REST / MCP）与**浏览器仪表盘**。这是**可选插件**：删掉整个 `./src/flaskserver/` 目录，主程序行为完全不变（主页卡片消失、不占端口）。
-**开启**：主页 →「数据接口」卡片 →「打开…」→ 打开「数据接口」开关（默认监听 `http://127.0.0.1:8765`）；浏览器访问该地址即为实时仪表盘，首次开启自动生成访问密钥。
+**开启**：程序启动时会**自动**在 `http://127.0.0.1:8765` 开启本地数据接口（只绑回环，不需要密钥，可在设置页「数据接口 → 启动时自动开启」关掉）；主页「数据接口」卡片点「在浏览器打开」即为实时仪表盘。要跨机器访问再打开「局域网访问」。
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/55356cfd-de46-44d8-bc32-f472ef38535a/image.png 'image.png')
 ![QQ_1791700657467.png](https://raw.gitcode.com/user-images/assets/9825261/11b6548a-4571-489c-afa3-8a1a1d7778d3/QQ_1791700657467.png 'QQ_1791700657467.png')
 | 能力 | 说明 |
 |------|------|
 | **浏览器仪表盘** | 桌面式界面（窗口／任务栏／开始菜单），实时曲线、模块控制、连接管理（串口／模拟器，与主程序复用同一套逻辑） |
 | **实时双向同步** | 桌面端与网页端操作的是同一份内核状态：任一端改名/改色/换模式/改采样间隔/校准/显隐/增删通道/启停采集，另一端立即刷新（桌面 ≈10–20 ms，网页走 SSE 推送） |
-| **仪表盘登录** | 开启鉴权后先显示登录页，输对密钥才进桌面；登录后地址栏自动带 `?token=`，刷新或分享链接可直接进入 |
+| **仪表盘登录** | **本机回环访问免密钥**，打开即进桌面；只有从局域网打开且开启鉴权时才显示登录页，登录后地址栏自动带 `?token=`，刷新或分享链接可直接进入 |
 | **REST API** | `/api/health`、`/api/modules`、`/api/modules/<key>`、`/series`、`/export.csv`、`/events`，以及 `collect`／`command`／`params` 控制端点 |
+| **运行日志设置** | 仪表盘 **开始菜单 → 运行日志** 可开关「写入 logs.json」、调详细度（简略/标准/详细）与最大条数、一键下载日志；与桌面端设置页共用 `app_config.json`，即时生效（见 6.10.1） |
 | **MCP 服务** | `./src/flaskserver/mcp_server.py` 按 **MCP 2026-07-28** 暴露 13 个工具（读状态／改参数／采集／校准／导出／生成报告）；支持 `http`（连桌面端）与 `local`（进程内直连内核，无 GUI）两种后端；每个工具统一回传 `ok/error/hint/state` |
 
 同步机制：`KernelRegistry` 订阅每个传感器内核的事件总线，写入带单调序号的环形日志，
@@ -446,7 +532,26 @@ python ./src/main.py
 
 仪表盘的**默认字体是内嵌的 HarmonyOS Sans SC**（`./src/assets/fonts/*.woff2`，由服务端 `/font.css` + `/font-file` 提供）——手机等**从未安装该字体**的设备打开也能正常显示。在仪表盘 **开始菜单 → 外观 → 字体** 里可随时切换，选择保存在服务端（`app_config.json` 的 `WebDashboard.FontFamily`），因此局域网内多台设备、多个浏览器表现一致，且与桌面端的「应用字体」互不干扰。
 
-⚠️ 「局域网访问」开关会把监听地址改为 `0.0.0.0`（手机／其他电脑可访问）。**同一网络内的任何人都能查看并控制实验，甚至可能通过漏洞提权，请仅在可信网络中开启。**
+#### 6.10.1.网页端运行日志设置
+
+仪表盘 **开始菜单 → 运行日志** 与桌面端设置页的「运行日志」卡片共用同一份 `app_config.json`（`General.LogEnabled/LogLevel/LogMaxEntries`），任一端改动即时生效：
+
+- **开关**：是否把运行日志写入项目目录 `logs.json`；控制台始终显示日志，开关只决定落盘与否
+- **详细度**：简略（仅警告/错误）／标准（应用事件，默认）／详细（含串口原始数据）
+- **最大条数**：`logs.json` 最多保留条数（100~200000，超出自动裁剪最旧记录）
+- **下载日志**：一键下载 `logs.json`（局域网来源需带密钥）
+
+对应 API：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/settings/log` | 读当前日志设置 + 日志文件路径/大小/是否存在 |
+| POST | `/api/settings/log` | 写设置，如 `{"enabled":true,"level":"info","max_entries":5000}`；先持久化再即时生效 |
+| GET | `/api/logs/download` | 下载 `logs.json`（无日志时 404） |
+
+> 写日志设置需要令牌时只对局域网来源生效；本机回环免令牌。无头模式没有 `core_ui`，日志配置由服务端用标准库直接读写 `app_config.json`（临时文件 + 原子替换），因此桌面端与网页端改的是同一份、不会互相覆盖。
+
+⚠️ 「局域网访问」开关会把监听地址改为 `0.0.0.0`（手机／其他电脑可访问）。**令牌只约束局域网来源：本机回环永远免密钥；局域网默认要密钥，也可以在卡片里显式关掉——关掉后同网段任何设备都能控制实验，请仅在可信网络中这样做。**
 
 ```bash
 pip install flask          # 插件依赖（可选；未装时主页「数据接口」卡片灰显，程序照常运行）
@@ -464,9 +569,10 @@ pip install -U "mcp>=2.3"   # 必须 2.3+，1.x 没有 2026-07-28 规范
 pip install pyserial        # 只有 local 后端直连串口才需要
 ```
 
-**第 2 步：桌面端打开数据接口，复制密钥**
+**第 2 步：确认数据接口已开启（本机免密钥）**
 
-主页 →「数据接口」卡片 → 打开开关 → 复制访问密钥（`http://127.0.0.1:8765`）。
+程序启动即已在本机 `127.0.0.1:8765` 开启服务，**回环访问不需要密钥**，`PCD_TOKEN` 可以留空。
+只有把 MCP 指到**另一台电脑**时才需要「数据接口」卡片里「局域网访问」的密钥。
 
 **第 3 步：写客户端配置**
 
@@ -480,13 +586,15 @@ Claude Desktop（Windows：`%APPDATA%\Claude\claude_desktop_config.json`；macOS
       "args": ["D:\\PhysChem-DigitizerP\\src\\flaskserver\\mcp_server.py"],
       "env": {
         "PCD_BACKEND": "http",
-        "PCD_API_BASE": "http://127.0.0.1:8765",
-        "PCD_TOKEN": "设置页里的密钥"
+        "PCD_API_BASE": "http://127.0.0.1:8765"
       }
     }
   }
 }
 ```
+
+> 连本机时 `PCD_TOKEN` 可以不写（回环免密钥）；`PCD_API_BASE` 指向另一台电脑的局域网地址时
+> 才需要加上 `"PCD_TOKEN": "局域网密钥"`。
 
 > Windows 路径要双写反斜杠；`command` 建议写 Python 绝对路径（如
 > `C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python312\\python.exe`），
@@ -496,7 +604,7 @@ Claude Code 用一条命令即可：
 
 ```bash
 claude mcp add physchem \
-  -e PCD_BACKEND=http -e PCD_API_BASE=http://127.0.0.1:8765 -e PCD_TOKEN=<密钥> \
+  -e PCD_BACKEND=http -e PCD_API_BASE=http://127.0.0.1:8765 \
   -- python /path/to/src/flaskserver/mcp_server.py
 ```
 
@@ -504,21 +612,106 @@ claude mcp add physchem \
 
 | 场景 | `PCD_BACKEND` | `PCD_API_BASE` | `PCD_TOKEN` |
 |---|---|---|---|
-| 桌面端开着（推荐） | `http` | `http://127.0.0.1:8765` | 必填 |
+| 桌面端开着（推荐） | `http` | `http://127.0.0.1:8765` | 可留空（回环免密钥） |
 | Agent 在另一台电脑 | `http` | `http://<桌面端IP>:8765` | 必填（局域网读也要） |
 | 没有桌面端（服务器/CI） | `local` | 不填 | 不填 |
 
-**验证**：重启客户端，问它「列一下有哪些传感器模块」。回 6 个模块即接通。报错对照：
+**验证**：重启客户端，问它「列一下有哪些传感器模块」。回 7 个模块即接通。报错对照：
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `upstream_unreachable` | 桌面端「数据接口」开关没开 / 端口不对 | 打开开关，核对 `PCD_API_BASE` |
-| `unauthorized` | 密钥没填或已重置 | 重新复制密钥到 `PCD_TOKEN` |
+| `upstream_unreachable` | 桌面端数据接口没起来 / 端口不对 | 检查设置页「数据接口」开关，核对 `PCD_API_BASE` |
+| `unauthorized` | 局域网来源但密钥没填或已重置 | 重新复制「局域网密钥」到 `PCD_TOKEN` |
 | `port_in_use` | 串口正被桌面端占用 | 正常现象：改用 `http` 后端共享，别用 `local` 直连 |
 | 启动即退出并提示缺 `mcp` | 装到了 1.x 或没装 | `pip install -U "mcp>=2.3"` |
 
 > `local` 后端会在 MCP 进程内自己驱动内核，**会独占串口**，不要和桌面端同时连同一台设备。
 > 桌面端已经在采数时，一律用 `http`，让网页端和 Agent 共用桌面端那一份数据。
+
+#### 接上之后怎么用（典型流程）
+
+Agent 拿到 MCP 后，按下面的顺序调用即可跑完一次实验；把这句话发给它就行：
+
+> 「用 physchem 这个 MCP：先看有哪些模块，用**模拟器**接上 pH 传感器，开始采集，等到 20 个点，读一下当前值和统计，然后生成一份报告。」
+
+对应的工具链（都能在客户端里看到参数说明）：
+
+```
+list_modules            # 拿到模块 key，如 ph_sensor
+get_status              # 看连接状态 + 可用动作 actions[].params
+connect_device(mode="模拟器")          # 无硬件时用模拟器；有硬件用 mode="串口", port="COM3"
+set_parameter(sample_interval_ms=100)  # 可选：调快采样
+control_collect(action="start")        # 开始采集，回传 before/after 确认真的开始
+wait_for_data(min_points=20, timeout_s=30)  # 阻塞等待，别用 get_reading 反复轮询
+get_reading / summarize                # 当前读数（含波动率、是否稳定）/ 统计摘要
+control_collect(action="stop")         # 停止采集
+make_report(...)                       # 生成 Markdown + 自包含 HTML 报告
+```
+
+要点：
+
+- **以返回的 `state` 为准**：每个写工具都会回传操作后的真实状态，`effective`/`mismatch` 告诉你命令是否真的生效，不要只看"命令已下发"。
+- **等数据用 `wait_for_data`**：它会一直等到点数达标或读数稳定；`reason=stalled` 表示点数不再增长（可能是断电/拔线），不是"稳定"。
+- **读数稳定性看 `get_reading` 的 `stable`**：内部按最近窗口的相对标准差判断（默认阈值 2%）。
+- **原始数据用 `get_series`，全量数据用 `export_csv`**：`get_series` 默认只给 200 点且是等距降采样，不要用它拉全量。
+- **破坏性操作会标注**：`calibrate` / `send_command` 带 `destructiveHint`，客户端可能要求你确认；改校准会改变后续所有读数。
+
+#### 在 DSH（DeepSeek Harness）里接入
+
+DSH 通过**配置型 bundle** 挂 MCP 客户端，不写一行代码。两种传输都能用：
+
+**方式 A：stdio（推荐，和上面的 `mcpServers` 配置等价）**——建一个 bundle 目录，放两个文件：
+
+`package.json`：
+
+```json
+{
+  "name": "@local/physchem-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "files": ["cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
+```
+
+`cordis.patch.yml`：
+
+```yaml
+- insert:
+    - id: physchem-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: physchem
+        transport: stdio
+        command: C:/Users/me/AppData/Local/Programs/Python/Python312/python.exe
+        args:
+          - D:/PhysChem-DigitizerP/src/flaskserver/mcp_server.py
+        env:
+          PCD_BACKEND: http
+          PCD_API_BASE: http://127.0.0.1:8765
+        failOnStartupError: true
+```
+
+然后用 `plugin_manager` 安装该目录，或让 DSH 助手安装。装好后 Agent 会多出 `mcp__physchem__list_modules`、`mcp__physchem__get_status` 等工具，问一句「列一下传感器模块」能回 6 个即接通。
+
+**方式 B：streamable-http（多个 Agent 共享一个 MCP 进程）**——先把服务起成 HTTP 传输：
+
+```bash
+PCD_MCP_TRANSPORT=streamable-http PCD_MCP_PORT=8766 python src/flaskserver/mcp_server.py
+```
+
+再把 `cordis.patch.yml` 的 `config` 换成：
+
+```yaml
+      config:
+        serverName: physchem
+        transport: streamable-http
+        url: http://127.0.0.1:8766/mcp
+        failOnStartupError: true
+```
+
+> Windows 路径在 YAML 里直接用正斜杠（Python 完全接受，避免反斜杠转义问题）；`command` 写装了 `mcp>=2.3` 的 Python 绝对路径，避开 Microsoft Store 的假 `python`。连本机时 `env` 里不用写 `PCD_TOKEN`（回环免密钥）；指到另一台电脑时再补 `PCD_TOKEN: <局域网密钥>`。凭据建议用 DSH 的 Loader `!!js` 引用，别把密钥硬写进 bundle。
 
 完整的端点清单、curl 示例、工具说明见 [src/flaskserver/README.md](src/flaskserver/README.md)。
 
@@ -544,6 +737,8 @@ python ./src/test_serial.py
 | 仪表盘中文显示成方块 | 内嵌网页字体未随包分发 | 确认 `./src/assets/fonts/HarmonyOS_Sans_SC_Regular.woff2` 存在；缺失时服务端 `/font.css` 返回空样式并回退系统字体 |
 | 主页「数据接口」卡片灰显 | flask 未安装 | `pip install flask` 后重启程序 |
 | 仪表盘能打开但图表空白 | 打包时漏收 `../src/flaskserver/web/echarts.min.js` | 用仓库内的 `PhysChem-DigitizerP.spec` 重新打包（插件目录是整目录收集的） |
+| 启动报 `ModuleNotFoundError: qfluentwidgets` | `src/` 下的内嵌组件库目录被删了，且 pip 也没装 | 从仓库恢复 `src/qfluentwidgets`、`src/qframelesswindow`、`src/darkdetect` 三个目录；或 `pip install PySide6-Fluent-Widgets` 走回退路径 |
+| 组件库版本不对 / 界面控件异常 | `src/` 内嵌副本与 pip 已装版本混用 | 内嵌存在时永远用内嵌。想用 pip 的新版，把 `src/` 里那三个目录临时挪走；想回内嵌版挪回来（详见 3.2.3） |
 
 ## 8.技术文档
 
@@ -551,6 +746,7 @@ python ./src/test_serial.py
 - **[传感器总览](src/sensors/README.md)** — 各传感器固件与上位机模块对照表
 - **[超声波位移传感器](src/sensors/ultrasonic/README.md)** 
 - **[pH 传感器](src/sensors/ph/README.md)** 
+- **[温度传感器](src/sensors/temperature/README.md)**
 - **[力传感器](src/sensors/force/README.md)** 
 - **[电压传感器](src/sensors/voltage/README.md)** 
 - **[电流传感器](src/sensors/current/README.md)** 

@@ -63,11 +63,22 @@
     <div class="panel-section">
       <div class="panel-section-title">访问密钥</div>
       <div class="token-row">
-        <input id="token" type="password" placeholder="输入访问密钥"
+        <input id="token" type="password" placeholder="输入局域网访问密钥"
                autocomplete="off" spellcheck="false">
         <button id="token-submit" class="btn-primary" type="button">提交</button>
       </div>
-      <div id="token-hint" class="panel-hint">写操作（开始/停止采集等）需要访问密钥</div>
+      <div id="token-hint" class="panel-hint">本机访问免密钥；从局域网打开才需要密钥</div>
+    </div>
+    <div class="panel-section">
+      <div class="panel-section-title">局域网访问</div>
+      <div class="switch-row">
+        <label class="switch">
+          <input id="lan-switch" type="checkbox">
+          <span class="switch-slider"></span>
+        </label>
+        <span id="lan-state" class="switch-label">关闭</span>
+      </div>
+      <div id="lan-hint" class="panel-hint">开启后同一网络内的设备可访问本仪表盘；本机访问始终免密钥</div>
     </div>
     <div class="panel-section">
       <div class="panel-section-title">外观</div>
@@ -77,18 +88,42 @@
       <div id="font-hint" class="panel-hint">字体为服务端内嵌（HarmonyOS Sans SC），手机等未装该字体的设备也能正常显示</div>
     </div>
     <div class="panel-section">
+      <div class="panel-section-title">运行日志</div>
+      <div class="switch-row">
+        <label class="switch">
+          <input id="log-switch" type="checkbox">
+          <span class="switch-slider"></span>
+        </label>
+        <span id="log-state" class="switch-label">关闭</span>
+      </div>
+      <div class="font-row" style="margin-top:6px">
+        <select id="log-level" title="日志详细度">
+          <option value="warning">简略（仅警告/错误）</option>
+          <option value="info">标准（应用事件）</option>
+          <option value="debug">详细（含串口数据）</option>
+        </select>
+        <input id="log-max" type="number" min="100" max="200000" step="100"
+               title="logs.json 最大保留条数" style="width:110px">
+      </div>
+      <div class="font-row" style="margin-top:6px">
+        <button id="log-download" class="btn-primary" type="button"
+                title="下载 logs.json">下载日志</button>
+      </div>
+      <div id="log-hint" class="panel-hint">开关控制是否写入 logs.json；控制台始终显示运行日志</div>
+    </div>
+    <div class="panel-section">
       <div class="panel-section-title">服务</div>
       <div id="service-info" class="panel-hint">—</div>
     </div>
   </div>
 </section>
 
-<!-- 登录页（鉴权开启时拦截，参考路由器管理登录） -->
+<!-- 登录页（只有局域网来源 + 鉴权开启时才会出现） -->
 <section id="login" class="hidden" aria-label="访问密钥登录">
   <div class="login-card">
     <div class="login-logo" aria-hidden="true">PC</div>
     <div class="login-title">PhysChem 实验仪表盘</div>
-    <div class="login-sub">本机已开启访问鉴权，请输入密钥登录</div>
+    <div class="login-sub">来自局域网的访问需要密钥，请输入后登录（本机访问无需密钥）</div>
     <div class="token-row login-row">
       <input id="login-token" type="password" placeholder="访问密钥"
              autocomplete="off" spellcheck="false">

@@ -184,6 +184,68 @@ def scan_modules(modules_dir):
     return discovered
 
 
+def build_registry(sensors_dir=None, log_enabled=True, registry=None):
+    """扫描传感器目录，把所有内核加载进一个 ``KernelRegistry``。
+
+    只加载 ``_kernel*.py`` 与模块文件头的 MODULE META，**不 import View
+    文件**（那些依赖 PySide6/qfluentwidgets），因此可在无 GUI 的进程里
+    运行：无头模式（headless.py）、MCP 的 local 后端、CI/服务器都用这一套。
+
+    Args:
+        sensors_dir: 传感器目录（src/sensors）。None 时取 src/ 下的 sensors
+        log_enabled: 是否打开 core 的日志（无头服务通常关掉）
+        registry: 可选的现成 ``core.KernelRegistry``；传入则复用，便于调用方
+                  在加载前后做额外注册
+
+    Returns:
+        core.KernelRegistry: 已注册好所有传感器内核
+
+    Raises:
+        RuntimeError: 传感器目录不存在，或一个内核都没加载到
+    """
+    import core as _core
+
+    if not log_enabled:
+        _core.setup_logging(enabled=False)
+
+    src = os.path.dirname(os.path.abspath(__file__))
+    if src not in sys.path:
+        sys.path.insert(0, src)
+
+    d = sensors_dir or os.path.join(src, 'sensors')
+    if not os.path.isdir(d):
+        raise RuntimeError('找不到传感器目录: %s' % d)
+
+    reg = registry if registry is not None else _core.KernelRegistry()
+    loaded = 0
+    for sub in sorted(os.listdir(d)):
+        sub_dir = os.path.join(d, sub)
+        if not os.path.isdir(sub_dir):
+            continue
+        for py in sorted(glob.glob(os.path.join(sub_dir, '*.py'))):
+            base = os.path.basename(py)
+            if base.startswith('_') or base.startswith('test'):
+                continue
+            meta = parse_module_meta(py)
+            if not meta or not meta.get('kernel'):
+                continue
+            cls = load_module_kernel(py, meta)
+            if cls is None:
+                continue
+            try:
+                kernel = cls()
+            except Exception as e:
+                log.error('内核 %s 初始化失败: %s', cls.__name__, e)
+                continue
+            key = meta.get('key') or getattr(kernel, 'key', '') or base[:-3]
+            reg.register(key, meta['name'], kernel)
+            loaded += 1
+    if not reg.keys():
+        raise RuntimeError('传感器目录下没有可用的内核（含 "# kernel:" 的模块）: %s' % d)
+    log.info('无头内核加载完成：%d 个模块 <- %s', loaded, d)
+    return reg
+
+
 # ============================================================
 # 插件加载（flaskserver 等）
 #

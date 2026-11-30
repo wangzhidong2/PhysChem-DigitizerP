@@ -557,3 +557,143 @@ class CurrentKernel(MultiChannelKernel):
                 return {'ok': False, 'message': '缺少 RMS 窗口大小'}
             return self.set_rms_window(value)
         return None
+
+    def _param_channel(self, cid=None):
+        if cid is not None:
+            return self.get_channel(cid)
+        return self.channels[0] if self.channels else None
+
+    def _save_param_channel(self, cid, **fields):
+        ch = self.get_channel(cid)
+        if ch is None:
+            return {'ok': False, 'error': 'channel_not_found',
+                    'message': '通道不存在'}
+        for k, v in fields.items():
+            setattr(ch, k, v)
+        if self.channels and ch is self.channels[0]:
+            self.mirror_first_channel(*fields.keys())
+        self.save_config()
+        self._publish(EVENT_CHANNELS_CHANGED, cid)
+        return {'ok': True, 'message': f'{ch.name} ACS712 参数已更新'}
+
+    def parameter_schema(self):
+        return [
+            {'scope': 'module', 'key': 'current_mode', 'label': '测量模式',
+             'type': 'select',
+             'options': [{'value': 'DC', 'label': 'DC 直流'},
+                         {'value': 'AC', 'label': 'AC 交流（RMS）'}]},
+            {'scope': 'module', 'key': 'current_unit', 'label': '显示单位',
+             'type': 'select',
+             'options': [{'value': 'A', 'label': '安培 (A)'},
+                         {'value': 'mA', 'label': '毫安 (mA)'}]},
+            {'scope': 'module', 'key': 'ac_rms_window',
+             'label': 'AC RMS 窗口', 'type': 'number', 'unit': '点',
+             'min': 5, 'max': 500, 'step': 1,
+             'hint': 'AC 模式下计算 RMS 的滚动窗口（全部通道共用）'},
+            {'scope': 'channel', 'key': 'acs_range', 'label': 'ACS712 量程',
+             'type': 'select',
+             'options': [{'value': k, 'label': v['desc']}
+                         for k, v in ACS712_RANGES.items()]},
+            {'scope': 'channel', 'key': 'vcc', 'label': '供电电压',
+             'type': 'number', 'unit': 'V', 'min': 0.1, 'max': 30,
+             'step': 0.1,
+             'hint': '未校零时零点电压自动跟随 VCC/2'},
+            {'scope': 'channel', 'key': 'v_quiescent', 'label': '零点电压',
+             'type': 'number', 'unit': 'V', 'min': 0, 'max': 30,
+             'step': 0.001,
+             'hint': '手动修改视为已完成零点校准'},
+            {'scope': 'channel', 'key': 'divider_ratio', 'label': '分压比',
+             'type': 'number', 'min': 0.001, 'max': 1000, 'step': 0.001},
+            {'scope': 'channel', 'key': 'adc_bits', 'label': 'ADC 位数',
+             'type': 'select',
+             'options': [{'value': str(k), 'label': f'{k} 位'}
+                         for k in sorted(ADC_BITS_OPTIONS)]},
+            {'scope': 'channel', 'key': 'zero_cal_active',
+             'label': '零点校准', 'type': 'boolean'},
+        ]
+
+    def parameter_values(self, cid=None):
+        ch = self._param_channel(cid)
+        return {
+            'channel_id': ch.id if ch is not None else None,
+            'values': {
+                'current_mode': self.current_mode,
+                'current_unit': self.current_unit,
+                'ac_rms_window': int(self.ac_rms_window),
+            },
+            'channel_values': ({} if ch is None else {
+                'acs_range': ch.acs_range,
+                'vcc': float(ch.vcc),
+                'v_quiescent': float(ch.v_quiescent),
+                'divider_ratio': float(ch.divider_ratio),
+                'adc_bits': int(ch.adc_bits),
+                'zero_cal_active': bool(ch.zero_cal_active),
+            }),
+        }
+
+    def set_parameter(self, key, value, cid=None):
+        if key == 'current_mode':
+            return self.set_mode(value)
+        if key == 'current_unit':
+            return self.set_unit(value)
+        if key == 'ac_rms_window':
+            return self.set_rms_window(value)
+        ch = self._param_channel(cid)
+        if ch is None:
+            return {'ok': False, 'error': 'channel_not_found',
+                    'message': '通道不存在'}
+        if key == 'acs_range':
+            value = str(value).strip()
+            if value not in ACS712_RANGES:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '量程只能是 5A / 20A / 30A'}
+            return self._save_param_channel(ch.id, acs_range=value)
+        if key == 'vcc':
+            try:
+                vcc = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '供电电压必须是数字'}
+            if vcc <= 0:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '供电电压必须大于 0'}
+            fields = {'vcc': vcc}
+            if not ch.zero_cal_active:
+                fields['v_quiescent'] = vcc / 2.0
+            return self._save_param_channel(ch.id, **fields)
+        if key == 'v_quiescent':
+            try:
+                vq = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '零点电压必须是数字'}
+            if vq < 0:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '零点电压不能为负'}
+            return self._save_param_channel(
+                ch.id, v_quiescent=vq, zero_cal_active=True)
+        if key == 'divider_ratio':
+            try:
+                ratio = float(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '分压比必须是数字'}
+            if ratio <= 0:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '分压比必须大于 0'}
+            return self._save_param_channel(ch.id, divider_ratio=ratio)
+        if key == 'adc_bits':
+            try:
+                bits = int(value)
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'bad_value',
+                        'message': 'ADC 位数必须是整数'}
+            if bits not in ADC_BITS_OPTIONS:
+                return {'ok': False, 'error': 'bad_value',
+                        'message': '不支持的 ADC 位数: %s' % bits}
+            return self._save_param_channel(ch.id, adc_bits=bits)
+        if key == 'zero_cal_active':
+            return self._save_param_channel(
+                ch.id, zero_cal_active=self._as_bool(value))
+        return {'ok': False, 'error': 'unsupported_parameter',
+                'message': '电流传感器不支持参数: %s' % key}

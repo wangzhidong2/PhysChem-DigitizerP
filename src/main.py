@@ -22,6 +22,19 @@ import re
 import webbrowser
 from pathlib import Path
 
+# 无头模式分流：必须在任何 Qt / qfluentwidgets / core_ui 导入之前判断，
+# 否则无 GUI 环境会在 import 阶段就崩。命中后直接把控制权交给 headless.py，
+# 本模块后续的重型 UI import 一行都不会执行。
+#   python src/main.py headless
+if len(sys.argv) > 1 and sys.argv[1].lower() == 'headless':
+    import headless
+    sys.exit(headless.main())
+
+# 组件库加载引导：优先用 src/ 内嵌副本（src/qfluentwidgets 等），
+# 内嵌目录缺失时自动回退到 pip 已安装的同名库。必须在 qfluentwidgets
+# 之前导入，见 _vendor_boot.py 头部说明。
+import _vendor_boot  # noqa: E402
+
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFrame, QScrollArea,
@@ -43,10 +56,10 @@ with _contextlib.redirect_stdout(_io.StringIO()):
         PushButton,
         ComboBox, InfoBar, InfoBarIcon, InfoBarPosition, BodyLabel,
         TitleLabel, SubtitleLabel, CaptionLabel, SettingCard, SettingCardGroup, ExpandGroupSettingCard, isDarkTheme,
-        SwitchSettingCard, SwitchButton, SpinBox, MessageBox, MessageBoxBase, Dialog,
+        SwitchSettingCard, SwitchButton, MessageBox, MessageBoxBase, Dialog,
         qconfig, LineEdit,
         CardWidget, IconWidget, PillToolButton, CheckBox,
-        AdaptiveFlowLayout, ToolTipFilter, TransparentToolButton,
+        ToolTipFilter, TransparentToolButton,
     )
 
 
@@ -81,6 +94,11 @@ from core_ui import (
     # 应用字体：内嵌 MiSans 注册 / 解析 / 应用 / 系统字体选择器
     load_embedded_font, apply_app_font,
     resolve_app_font_family, available_font_families, FontPickerDialog,
+    # FlowLayout 安全子类（takeAt 返回 QLayoutItem，避免 PySide6 运行时警告）
+    SafeAdaptiveFlowLayout,
+    # 数字框必须用 core_ui 的修复版：库原生 SpinBox 的文字区未加入布局，
+    # 宽度恒为 1px，表现为「只有上下箭头、看不到数字」
+    SpinBox, DoubleSpinBox,
 )
 # 模块扫描 / 内核加载 / 插件加载
 from module_loader import scan_modules, load_plugins
@@ -312,11 +330,14 @@ class HomePageWidget(QWidget):
 
     模块区采用 Windows 资源管理器磁贴风格：每个模块一张卡片，
     模块文字图标 + 名称 + 右上角图钉（置顶）。网格由
-    AdaptiveFlowLayout 驱动，随窗口宽度自动换行铺满；图钉状态
+    SafeAdaptiveFlowLayout 驱动，随窗口宽度自动换行铺满；图钉状态
     持久化在 app_config.json 的 General.PinnedModules。
     """
 
     module_clicked = Signal(str)
+    # 数据接口状态变化（网页端切换「局域网访问」后服务会重启）：由插件在
+    # Flask 请求线程里 emit，经 Qt 队列投递回 GUI 线程刷新数据接口卡片
+    data_state_changed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -326,6 +347,7 @@ class HomePageWidget(QWidget):
         # 自绘 Gitee / GitCode logo（FluentWidgets 没有内置）
         self._img_dir = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "assets", "images")
+        self.data_state_changed.connect(self._refresh_data_card)
         self.init_ui()
 
     def set_modules(self, modules):
@@ -371,12 +393,12 @@ class HomePageWidget(QWidget):
         self._phys_title = TitleLabel("物理实验模块")
         self._chem_title = TitleLabel("化学实验模块")
 
-        self._phys_flow = AdaptiveFlowLayout()
+        self._phys_flow = SafeAdaptiveFlowLayout()
         self._phys_flow.setHorizontalSpacing(10)
         self._phys_flow.setVerticalSpacing(10)
         self._phys_flow.setWidgetMinimumWidth(160)
 
-        self._chem_flow = AdaptiveFlowLayout()
+        self._chem_flow = SafeAdaptiveFlowLayout()
         self._chem_flow.setHorizontalSpacing(10)
         self._chem_flow.setVerticalSpacing(10)
         self._chem_flow.setWidgetMinimumWidth(160)
@@ -434,6 +456,10 @@ class HomePageWidget(QWidget):
     def set_data_plugin(self, plugin):
         """注入数据接口插件（None = 插件缺失，整张卡片不显示）。"""
         self._data_plugin = plugin
+        if plugin is not None:
+            # 网页端也能切「局域网访问」：服务重启后从 Flask 线程发信号，
+            # 经队列回到 GUI 线程刷新卡片（不能直接跨线程操作控件）
+            plugin.on_state_change = self.data_state_changed.emit
         self._refresh_data_card()
 
     def _build_data_card(self):
@@ -469,18 +495,28 @@ class HomePageWidget(QWidget):
             "局域网", self._lan_url(), copy=True)
         self._addr_rows['lan'] = self._lan_row
         self._token_row = self._make_addr_row(
-            "访问密钥", '', copy=True, regen=True)  # 运行中才显示，文本由刷新回填
+            "局域网密钥", '', copy=True, regen=True)  # 局域网+鉴权都开启才显示
 
         self._sw_lan = SwitchButton("局域网访问")
         self._sw_lan.setOnText("局域网访问")
         self._sw_lan.checkedChanged.connect(self._on_lan_switch)
         card.add_widget(self._sw_lan)
 
-        self._sw_auth = SwitchButton("访问密钥鉴权")
-        self._sw_auth.setOnText("访问密钥鉴权")
+        self._sw_auth = SwitchButton("局域网访问需密钥")
+        self._sw_auth.setOnText("局域网访问需密钥")
+        self._sw_auth.setToolTip(
+            "本机回环访问始终免密钥；开启后局域网设备必须带密钥才能读写")
         self._sw_auth.setChecked(bool(app_cfg.serverAuth.value))
         self._sw_auth.checkedChanged.connect(self._on_auth_switch)
         card.add_widget(self._sw_auth)
+
+        self._sw_autostart = SwitchButton("启动时自动开启")
+        self._sw_autostart.setOnText("启动时自动开启")
+        self._sw_autostart.setToolTip(
+            "程序启动后自动在 127.0.0.1 上开启数据接口（仅本机，不对局域网开放）")
+        self._sw_autostart.setChecked(bool(app_cfg.serverAutoStart.value))
+        self._sw_autostart.checkedChanged.connect(self._on_autostart_switch)
+        card.add_widget(self._sw_autostart)
 
         # ---- 打开仪表盘（仅服务运行中可见） ----
         # 说明文字与按钮合并成一个按钮：点击即用默认浏览器打开仪表盘，
@@ -559,13 +595,24 @@ class HomePageWidget(QWidget):
         lan_on = bool(app_cfg.serverLanAccess.value)
         self._sw_lan.blockSignals(True); self._sw_lan.setChecked(lan_on); self._sw_lan.blockSignals(False)
         self._sw_lan.setEnabled(ok)
+        self._sw_autostart.blockSignals(True)
+        self._sw_autostart.setChecked(bool(app_cfg.serverAutoStart.value))
+        self._sw_autostart.blockSignals(False)
+        self._sw_autostart.setEnabled(ok)
         # 局域网地址行：仅局域网开关 = 开 且有 IP
         self._lan_row.setVisible(lan_on and bool(self._lan_url()))
         self._lan_row._edit.setText(self._lan_url())
-        # 密钥行：仅服务运行中且鉴权开启；鉴权关闭时整行隐藏
+        # 密钥行：只有「局域网开 + 鉴权开」才有意义——本机回环永远免密钥；
+        # 局域网关着时端口只绑回环，令牌既用不上也不该打扰用户
         auth_on = bool(app_cfg.serverAuth.value)
-        self._token_row.setVisible(running and auth_on)
-        self._token_row._edit.setText(self._data_plugin.token or '')
+        token_row_visible = running and lan_on and auth_on
+        self._token_row.setVisible(token_row_visible)
+        self._sw_auth.setEnabled(ok)
+        self._sw_auth.setVisible(lan_on)
+        # 只有真要展示时才去取令牌：plugin.token 在令牌为空时会现场生成并落盘，
+        # 局域网关着时不该顺手生成一个用不上的密钥
+        if token_row_visible:
+            self._token_row._edit.setText(self._data_plugin.token or '')
         # 「在浏览器打开」整行：仅服务运行中
         self._open_row.setVisible(running)
         # flask 未装提示
@@ -625,38 +672,48 @@ class HomePageWidget(QWidget):
         if checked:
             box = MessageBox(
                 "开启局域网访问？",
-                "同一网络内的任何人都能访问并控制本机实验。\n请仅在可信网络中开启。",
+                "同一网络内的设备将能访问本机数据接口。\n"
+                "本机访问始终免密钥；局域网设备默认需要密钥（见下方开关）。\n"
+                "请仅在可信网络中开启。",
                 self.window())
             if not box.exec():
                 self._sw_lan.blockSignals(True); self._sw_lan.setChecked(False); self._sw_lan.blockSignals(False)
                 return
+            # 让局域网一开就有可用令牌：钩子会把令牌生成并写进配置，
+            # 避免「开了局域网但鉴权行还没密钥」的空档
+            self._ensure_lan_token()
         app_cfg.serverLanAccess.value = bool(checked)
-        # 重启服务以重新绑定网卡；期间禁用两个开关防连点
+        # 重启服务以重新绑定网卡；期间禁用相关开关防连点
         self._restart_busy = True
-        self._sw_server.setEnabled(False)
-        self._sw_lan.setEnabled(False)
+        switches = (self._sw_server, self._sw_lan, self._sw_auth,
+                    self._sw_autostart)
+        for sw in switches:
+            sw.setEnabled(False)
         if self._data_plugin.is_running():
-            self._data_plugin.stop()
-            ok, msg = self._data_plugin.start(
-                port=app_cfg.serverPort.value,
-                allow_lan=bool(checked),
-                enable_cors=app_cfg.serverCors.value)
+            # 统一走插件的 set_lan_access：与网页端共用同一条串行通道
+            # （内部有防抢占锁 + 失败回滚），不要在这里自己 stop/start
+            ok, msg = self._data_plugin.set_lan_access(bool(checked))
             if not ok:
-                InfoBar.error(title="重启失败", content=msg, duration=3000,
+                InfoBar.error(title="切换失败", content=msg, duration=3000,
                               position=InfoBarPosition.TOP, parent=self.window())
-                self._sw_server.blockSignals(True); self._sw_server.setChecked(False); self._sw_server.blockSignals(False)
+                # 回滚开关显示到配置的真实值
+                self._sw_lan.blockSignals(True)
+                self._sw_lan.setChecked(bool(app_cfg.serverLanAccess.value))
+                self._sw_lan.blockSignals(False)
         self._restart_busy = False
-        self._sw_server.setEnabled(True)
-        self._sw_lan.setEnabled(True)
+        for sw in switches:
+            sw.setEnabled(True)
         self._refresh_data_card()
 
     def _on_auth_switch(self, checked):
-        """切鉴权开关：写配置并重启服务使其生效（重启期间禁用开关防连点）。"""
+        """切「局域网访问需密钥」开关：写配置并重启服务使其生效。"""
         if self._restart_busy:
             return
         app_cfg.serverAuth.value = bool(checked)
         self._restart_busy = True
-        for sw in (self._sw_server, self._sw_lan, self._sw_auth):
+        switches = (self._sw_server, self._sw_lan, self._sw_auth,
+                    self._sw_autostart)
+        for sw in switches:
             sw.setEnabled(False)
         if self._data_plugin.is_running():
             self._data_plugin.stop()
@@ -669,12 +726,32 @@ class HomePageWidget(QWidget):
                               position=InfoBarPosition.TOP, parent=self.window())
                 self._sw_server.blockSignals(True); self._sw_server.setChecked(False); self._sw_server.blockSignals(False)
         self._restart_busy = False
-        for sw in (self._sw_server, self._sw_lan, self._sw_auth):
+        for sw in switches:
             sw.setEnabled(True)
         self._refresh_data_card()
 
+    def _on_autostart_switch(self, checked):
+        """「启动时自动开启」只写配置：本次运行的启停仍由服务开关决定。"""
+        app_cfg.serverAutoStart.value = bool(checked)
+        self._refresh_data_card()
+
+    def _ensure_lan_token(self):
+        """局域网访问打开时确保已有一枚令牌（仅生成一次，不覆盖已有密钥）。
+
+        令牌只对非回环来源生效；本机访问永远免密钥，所以普通启动路径
+        不会也不该触碰令牌。
+        """
+        plugin = getattr(self, '_data_plugin', None)
+        if plugin is None:
+            return
+        try:
+            if not plugin.token:
+                plugin.regenerate_token()
+        except Exception as e:
+            log.warning("生成局域网访问密钥失败: %s", e)
+
     def _regen_token(self):
-        """重生成访问密钥（仅运行中可用），旧密钥立即失效。"""
+        """重生成局域网访问密钥（仅局域网+鉴权开启时可用），旧密钥立即失效。"""
         if not self._data_plugin.is_running():
             return
         token = self._data_plugin.regenerate_token()
@@ -684,19 +761,54 @@ class HomePageWidget(QWidget):
                                 enable_cors=app_cfg.serverCors.value,
                                 token=token)
         self._refresh_data_card()
-        InfoBar.success(title="密钥已重生", content="旧密钥立即失效",
+        InfoBar.success(title="密钥已重生", content="旧密钥立即失效（本机访问不受影响）",
                         duration=2000, position=InfoBarPosition.TOP,
                         parent=self.window())
 
     def _open_browser(self):
+        """用默认浏览器打开仪表盘。
+
+        本机回环访问免密钥，地址里不再拼 ?token=（避免密钥留在浏览器历史里）；
+        只有在本机通过局域网地址打开、且鉴权开启时才需要带上密钥。
+        """
         url = self._data_plugin.url or self._local_url()
-        # 鉴权开启时自动带上密钥：浏览器端 app.js 会读取 ?token= 免手输
-        if app_cfg.serverAuth.value:
+        if app_cfg.serverAuth.value and not url.startswith('http://127.0.0.1'):
             token = self._data_plugin.token or ''
             if token:
                 sep = '&' if '?' in url else '?'
                 url = f"{url}{sep}token={token}"
         QDesktopServices.openUrl(QUrl(url))
+
+    def _autostart_data_server(self):
+        """启动程序时自动开启本地数据接口（仅回环，不碰局域网）。
+
+        只监听 127.0.0.1 意味着局域网连不上，因此不需要令牌、也不弹浏览器。
+        配置里若显式打开了「局域网访问」，则按其设置启动（设置页也有一份开关，
+        用户既然开了就是知情选择）。失败只提示不阻塞启动。
+        """
+        plugin = getattr(self, '_data_plugin', None)
+        if plugin is None:
+            return
+        ok, hint = plugin.available()
+        if not ok:
+            log.info("数据接口未自动启动：%s", hint)
+            return
+        if plugin.is_running():
+            return
+        if not bool(app_cfg.serverAutoStart.value):
+            return
+        ok, msg = plugin.start(
+            port=app_cfg.serverPort.value,
+            allow_lan=app_cfg.serverLanAccess.value,
+            enable_cors=app_cfg.serverCors.value)
+        if ok:
+            log.info("数据接口已自动启动（本机回环）: %s", msg)
+        else:
+            log.warning("数据接口自动启动失败: %s", msg)
+            InfoBar.warning(title="数据接口未能自动开启", content=msg,
+                            duration=4000, position=InfoBarPosition.TOP,
+                            parent=self.window())
+        self._refresh_data_card()
 
     def _load_platform_icon(self, svg_name, fallback=FIF.CODE):
         """加载本地 SVG 平台 logo，失败回退 FluentIcon。"""
@@ -713,11 +825,11 @@ class HomePageWidget(QWidget):
         图钉状态以 app_cfg.pinnedModules 为准（配置重载/主题切换安全）。
         """
         # 清空两个网格（不删除磁贴）
-        # 注意：qfluentwidgets 的 FlowLayout.takeAt() 直接返回 widget 本身
-        # （不是 QLayoutItem），不可再调用 item.widget()
+        # SafeAdaptiveFlowLayout.takeAt() 按 Qt 契约返回 QLayoutItem
         for flow in (self._phys_flow, self._chem_flow):
             while flow.count():
-                w = flow.takeAt(0)
+                item = flow.takeAt(0)
+                w = item.widget() if item is not None else None
                 if w is not None:
                     w.setParent(None)
 
@@ -1538,8 +1650,10 @@ class SettingsWidget(QWidget):
 
         # ===== 数据接口分组（flaskserver 插件的不常改项） =====
         group_api = SettingCardGroup("数据接口", self._content)
+        group_api.addSettingCard(self._build_api_autostart_card())
         group_api.addSettingCard(self._build_api_port_card())
         group_api.addSettingCard(self._build_api_lan_card())
+        group_api.addSettingCard(self._build_api_auth_card())
         group_api.addSettingCard(self._build_api_cors_card())
         group_api.addSettingCard(self._build_api_token_card())
         layout.addWidget(group_api)
@@ -1881,7 +1995,9 @@ class SettingsWidget(QWidget):
         if checked:
             box = MessageBox(
                 "开启局域网访问？",
-                "同一网络内的任何人都能访问并控制本机实验。\n请仅在可信网络中开启。",
+                "同一网络内的设备将能访问本机数据接口（含控制）。\n"
+                "本机访问始终免密钥；局域网设备默认需要密钥（见下方开关）。\n"
+                "请仅在可信网络中开启。",
                 self)
             if not box.exec():
                 # 回弹（sender 是 SwitchButton）
@@ -1889,7 +2005,40 @@ class SettingsWidget(QWidget):
                 if sw is not None:
                     sw.blockSignals(True); sw.setChecked(False); sw.blockSignals(False)
                 return
+            # 开了局域网就备好密钥，避免设置页显示「无密钥」的空档
+            win = self.window()
+            ensure = getattr(win, '_ensure_lan_token', None)
+            if callable(ensure):
+                ensure()
         app_cfg.serverLanAccess.value = bool(checked)
+
+    def _build_api_autostart_card(self):
+        """启动时自动开启本地数据接口卡片（只绑回环，不碰局域网）。"""
+        card = SettingCard(
+            FIF.PLAY, "启动时自动开启数据接口",
+            "程序启动后自动在 127.0.0.1 上监听，仅本机可用，不需要密钥", None)
+        sw = SwitchButton(card)
+        sw.setOnText("开"); sw.setOffText("关")
+        sw.setChecked(bool(app_cfg.serverAutoStart.value))
+        sw.checkedChanged.connect(
+            lambda c: setattr(app_cfg.serverAutoStart, 'value', bool(c)))
+        card.hBoxLayout.addWidget(sw)
+        card.hBoxLayout.addSpacing(16)
+        return card
+
+    def _build_api_auth_card(self):
+        """局域网访问是否需要令牌（本机永远不需要）。"""
+        card = SettingCard(
+            FIF.CERTIFICATE, "局域网访问需密钥",
+            "本机回环访问始终免密钥；开启后局域网设备必须带密钥", None)
+        sw = SwitchButton(card)
+        sw.setOnText("开"); sw.setOffText("关")
+        sw.setChecked(bool(app_cfg.serverAuth.value))
+        sw.checkedChanged.connect(
+            lambda c: setattr(app_cfg.serverAuth, 'value', bool(c)))
+        card.hBoxLayout.addWidget(sw)
+        card.hBoxLayout.addSpacing(16)
+        return card
 
     def _build_api_cors_card(self):
         """允许跨域 (CORS) 开关卡片。"""
@@ -1905,9 +2054,10 @@ class SettingsWidget(QWidget):
         return card
 
     def _build_api_token_card(self):
-        """重新生成 token 卡片（旧密钥立即失效）。"""
-        card = SettingCard(FIF.CERTIFICATE, "重新生成访问密钥",
-                           "旧密钥立即失效，已连接的客户端需更新", None)
+        """重新生成局域网访问令牌卡片（本机访问不受影响）。"""
+        card = SettingCard(FIF.CERTIFICATE, "重新生成局域网密钥",
+                           "旧密钥立即失效，已连接的局域网设备需更新（本机不受影响）",
+                           None)
         btn = PushButton("重新生成", card)
         btn.setFixedHeight(30)
         btn.clicked.connect(self._on_regenerate_token)
@@ -1916,7 +2066,7 @@ class SettingsWidget(QWidget):
         return card
 
     def _on_regenerate_token(self):
-        """重生成访问密钥并持久化；服务运行中则带新密钥重启。"""
+        """重生成局域网访问密钥并持久化；服务运行中则带新密钥重启。"""
         from core_ui import app_cfg as _cfg
         token = None
         window = self.window()
@@ -1932,7 +2082,7 @@ class SettingsWidget(QWidget):
                     token=token)
                 if not ok:
                     log.warning("数据接口带新密钥重启失败: %s", msg)
-        InfoBar.success(title="密钥已重生", content="旧密钥立即失效",
+        InfoBar.success(title="密钥已重生", content="旧密钥立即失效（本机访问不受影响）",
                         duration=2000, position=InfoBarPosition.TOP,
                         parent=self)
 
@@ -1988,6 +2138,10 @@ class SettingsWidget(QWidget):
         self._log_max_spin.setValue(max_entries)
         self._log_max_spin.setSuffix(" 条")
         self._log_max_spin.setToolTip("logs.json 最大保留条数，超出后自动裁剪最旧记录")
+        # 最宽内容 "200000 条" 实测要 112px 文字区；控件宽度 = 左内边距 8 +
+        # 文字区 + 间隙 4 + 两个箭头 62 + 右边距 4 ≈ 190，取 200 留余量
+        # （默认 120px 时文字区只剩 41px，"5000 条" 会被截成 "50("）。
+        self._log_max_spin.setMinimumWidth(200)
         self._log_max_spin.valueChanged.connect(self._on_log_max_changed)
         card.hBoxLayout.addWidget(self._log_max_spin)
         card.hBoxLayout.addSpacing(16)
@@ -2460,6 +2614,8 @@ class MainWindow(FluentWindow):
         # 自定义控件（QSS 背景、文字色、图表、导航图标）在此统一刷新
         from qfluentwidgets import qconfig
         qconfig.themeChanged.connect(self._on_fluent_theme_changed)
+        # 主题换肤后库会重新套用窗口样式，需再次归零内容区边框（见方法注释）
+        qconfig.themeChangedFinished.connect(self._flatten_content_frame)
         # 不再调用 apply_modern_style()：该方法强制浅色，既会覆盖启动时
         # restore_app_theme() 恢复的主题，其内部 apply_theme 已随主题重写移除
 
@@ -2587,6 +2743,11 @@ class MainWindow(FluentWindow):
         if hasattr(home_page, 'set_data_plugin'):
             home_page.set_data_plugin(self.data_plugin)
 
+        # === 自动开启本地数据接口（仅回环，不开放局域网）===
+        # 放到事件循环里延迟启动：不阻塞窗口显示，失败也能弹 InfoBar 提示
+        if self.data_plugin is not None:
+            QTimer.singleShot(0, home_page._autostart_data_server)
+
     @staticmethod
     def _module_key(info, widget):
         """模块在 API 里的稳定 key：类名蛇形化并去掉 Widget 后缀。"""
@@ -2600,6 +2761,32 @@ class MainWindow(FluentWindow):
             snake = snake[:-len('_widget')]
         return snake.strip('_')
 
+    #: 追加到 StackedWidget 样式末尾的覆盖规则（标记用于防止重复追加）
+    _FLAT_CONTENT_QSS = (
+        "\n/* flat-content */\n"
+        "StackedWidget { border: none; border-radius: 0; background: transparent; }\n"
+    )
+
+    def _flatten_content_frame(self):
+        """让内容区与标题栏/导航齐平，去掉默认的 1px 边框与左上圆角。
+
+        qfluentwidgets 的 StackedWidget 默认按「内容卡片」绘制：上/左各 1px
+        边框 + 左上 10px 圆角 + 半透明背景。本项目每个页面都铺了不透明背景，
+        方形页面会把圆角盖成缺角，同时留下一条与页面底色不同的 1px 亮线
+        （高分屏缩放下尤其明显）。
+
+        这里在库样式后追加一条覆盖规则：只设 frameWidth / 动态属性都不够，
+        因为样式重套时会按 QSS 的 border 把 frameWidth 重新算回 1；让样式表
+        本身不含边框，view 才会铺满、页面也与标题栏和导航齐平。
+        """
+        sw = getattr(self, 'stackedWidget', None)
+        if sw is None:
+            return
+        qss = sw.styleSheet()
+        if '/* flat-content */' in qss:
+            return
+        sw.setStyleSheet(qss + self._FLAT_CONTENT_QSS)
+
     def showEvent(self, event):
         """首次显示主窗口后，按配置自动弹出「项目信息」卡片。
 
@@ -2607,6 +2794,9 @@ class MainWindow(FluentWindow):
         关掉窗口内「启动时自动显示」复选框后，下次启动不再弹出。
         """
         super().showEvent(event)
+        # 首次 show 期间库还会再套一遍窗口样式（会把 frameWidth 重置为 1），
+        # 故延后到当前事件处理完再归零内容区边框。
+        QTimer.singleShot(0, self._flatten_content_frame)
         if self._intro_shown or not bool(app_cfg.showIntroOnStartup.value):
             return
         self._intro_shown = True

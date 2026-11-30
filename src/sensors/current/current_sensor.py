@@ -28,8 +28,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from qfluentwidgets import (
     PushButton, ComboBox, TitleLabel,
-    BodyLabel, SpinBox, DoubleSpinBox, FluentIcon as FIF,
+    BodyLabel, FluentIcon as FIF,
 )
+# 数字框必须用 core_ui 的修复版：库原生 SpinBox 的文字区未加入布局，
+# 宽度恒为 1px，表现为「只有上下箭头、看不到数字」
+from core_ui import SpinBox, DoubleSpinBox
 
 # 从公共模块导入共享代码
 import sys as _sys, os as _os
@@ -718,6 +721,12 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
             sync_kernel_channels(self)
             if data.get('cleared'):
                 self._apply_cleared_ui()
+            # 网页端增删通道时刷新「当前连接」下拉；改通道参数时同步控件
+            combo = getattr(self, '_active_channel_combo', None)
+            if combo is None or combo.count() != len(self.channels):
+                self._refresh_active_channel_combo()
+            else:
+                self._sync_acs_controls(self._active_channel_obj())
             self._sync_module_settings()
             self.update_zero_status_label()
             self._refresh_live_values()

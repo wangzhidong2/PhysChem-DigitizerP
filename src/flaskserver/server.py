@@ -4,10 +4,23 @@ flaskserver.server — Flask app、路由、token 校验、静态托管
 
 只做一件事：把 core.KernelRegistry 的方法翻译成 HTTP 端点。
 不持有数据、不认识任何具体传感器、不操作任何 Qt 控件。
+
+鉴权模型（按请求来源判定，而不是按端点判定）：
+
+- **本机回环**（127.0.0.1 / ::1）：读写一律免令牌。浏览器仪表盘默认就
+  跑在回环上，本地自己用不该再输一次密钥。
+- **局域网来源**（非回环）：只在「局域网访问」开启后可能到达；此时若
+  鉴权开启则读写都要令牌，鉴权关闭则同样免令牌（用户显式选择的风险）。
+
+响应里的 ``scope`` 字段（loopback / auth / off）描述本次请求实际落在
+哪一档，前端据此决定要不要显示登录页。
 """
 
 import json
 import os
+import socket
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -17,6 +30,13 @@ from flask import (Flask, jsonify, request, Response, send_file,
 _WEB_DIR = Path(__file__).parent / 'web'
 #: 内嵌字体目录：与主程序共用 src/assets/fonts/（本文件在 src/flaskserver/ 下，上溯两级为 src/）
 _FONT_DIR = Path(__file__).resolve().parent.parent / 'assets' / 'fonts'
+#: app_config.json：与桌面端共用（本文件在 src/flaskserver/ 下，上溯两级为 src/）
+_APP_CONFIG_PATH = Path(__file__).resolve().parent.parent / 'app_config.json'
+#: 日志配置读写锁：桌面端 qconfig 与网页可能同时写 app_config.json，串行化本进程内的写
+_LOG_CFG_LOCK = threading.Lock()
+#: 日志设置合法值
+_LOG_LEVELS = ('warning', 'info', 'debug')
+_LOG_DEFAULTS = {'enabled': True, 'level': 'info', 'max_entries': 5000}
 _READ_TIMEOUT_S = 8.0
 
 #: 浏览器仪表盘内嵌字体：字体族名 → 文件基准名（不含扩展名）。
@@ -52,6 +72,99 @@ def _font_file_for(base_name):
     return None, None
 
 
+def lan_ip():
+    """本机在局域网中的出口 IP；离线/无网卡时返回空串。
+
+    UDP connect 不发包，只让系统选出出口网卡；标准库实现，不引入依赖。
+    插件层启动时打印密钥也要用这个地址，故为公开名。
+    """
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('8.8.8.8', 80))
+        return s.getsockname()[0]
+    except OSError:
+        return ''
+    finally:
+        s.close()
+
+
+#: 兼容旧名（模块内原有调用点仍用 _lan_ip）
+_lan_ip = lan_ip
+
+
+# ============================================================
+# 运行日志设置：读写 app_config.json 的 General.Log*，并即时生效
+#
+# 与桌面端设置页共用同一份 app_config.json。读用标准库直接解析，写用临时
+# 文件 + 原子替换（进程内加锁），不依赖 PySide6/qconfig，因此无头模式同样可用。
+# 即时生效统一走 core.set_log_*()，避免"存了配置但当前进程没变"。
+# ============================================================
+
+def _read_log_config():
+    """从 app_config.json 读日志三项；文件缺失/损坏时回退默认值。"""
+    cfg = dict(_LOG_DEFAULTS)
+    try:
+        with open(_APP_CONFIG_PATH, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        general = data.get('General') or {}
+        enabled = general.get('LogEnabled')
+        level = general.get('LogLevel')
+        max_entries = general.get('LogMaxEntries')
+        if isinstance(enabled, bool):
+            cfg['enabled'] = enabled
+        if isinstance(level, str) and level.lower() in _LOG_LEVELS:
+            cfg['level'] = level.lower()
+        try:
+            n = int(max_entries)
+            if 100 <= n <= 200000:
+                cfg['max_entries'] = n
+        except (TypeError, ValueError):
+            pass
+    except Exception:
+        pass
+    return cfg
+
+
+def _write_log_config(enabled=None, level=None, max_entries=None):
+    """把日志三项写回 app_config.json（保留其余字段），返回最终值。
+
+    用临时文件 + os.replace 原子替换，避免桌面端/网页读到半截 JSON。
+    """
+    with _LOG_CFG_LOCK:
+        try:
+            with open(_APP_CONFIG_PATH, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        general = data.get('General')
+        if not isinstance(general, dict):
+            general = {}
+            data['General'] = general
+        if enabled is not None:
+            general['LogEnabled'] = bool(enabled)
+        if level is not None:
+            general['LogLevel'] = str(level).lower()
+        if max_entries is not None:
+            general['LogMaxEntries'] = int(max_entries)
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix='app_config.', suffix='.tmp',
+                                       dir=str(_APP_CONFIG_PATH.parent))
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=4)
+            os.replace(tmp, str(_APP_CONFIG_PATH))
+            tmp = None
+        finally:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+    return _read_log_config()
+
+
 # ============================================================
 # 错误响应与 token 校验
 # ============================================================
@@ -68,14 +181,50 @@ def _json_body():
     return data if isinstance(data, dict) else {}
 
 
+#: 回环来源地址：只有这些不需要令牌（IPv6 可能是 ::1 或 IPv4 映射形式）
+_LOOPBACK_ADDRS = frozenset((
+    '127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1',
+))
+
+
+def _peer_addr():
+    """本次请求的对端地址（去掉端口），无法判断时返回空串。"""
+    addr = ''
+    try:
+        addr = request.remote_addr or ''
+    except Exception:
+        return ''
+    addr = str(addr).strip()
+    if addr.startswith('['):                 # [::1]:1234 → ::1
+        addr = addr[1:].split(']', 1)[0]
+    elif addr.count(':') == 1:               # 127.0.0.1:1234 → 127.0.0.1
+        addr = addr.split(':', 1)[0]
+    return addr
+
+
+def is_loopback_request():
+    """本请求是否来自本机回环（本地访问免令牌的唯一依据）。"""
+    addr = _peer_addr()
+    if not addr:
+        return False
+    if addr in _LOOPBACK_ADDRS:
+        return True
+    # 127.0.0.0/8 全部视为回环；::ffff:127.x.x.x 同理
+    if addr.startswith('127.'):
+        return True
+    if addr.startswith('::ffff:127.'):
+        return True
+    return False
+
+
 def build_app(service, token='', allow_lan=False, enable_cors=False,
               app_cfg=None):
     """构建 Flask app。
 
     Args:
         service: core.KernelRegistry 实例（直接持有内核，不经过 QWidget）
-        token: 访问密钥；空字符串表示写操作也免校验（不推荐）
-        allow_lan: 局域网模式 —— 读操作也强制 token
+        token: 局域网访问令牌；本机回环永远免校验，此值为空则局域网也免校验
+        allow_lan: 局域网模式 —— 服务绑定在 0.0.0.0，非回环来源才需要 token
         enable_cors: 是否允许跨域
         app_cfg: core_ui.app_cfg（网页字体等外观设置读写用）；None 时只读回退默认
     """
@@ -98,15 +247,28 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
             resp.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
             return resp
 
-    def _check_token(write=False):
-        """token 校验：写操作始终需要；读操作仅局域网模式需要。
+    def _auth_scope():
+        """本次请求的鉴权档位：loopback / auth / off。
 
+        - loopback：来自本机回环，读写一律免令牌
+        - auth：来自局域网且令牌已配置，读写都要令牌
+        - off：来自局域网但令牌为空（用户在设置里关掉了鉴权）
+        """
+        if is_loopback_request():
+            return 'loopback'
+        return 'auth' if app._token else 'off'
+
+    def _check_token(write=False):
+        """令牌校验：只对**局域网来源**生效，本机回环始终放行。
+
+        Args:
+            write: 保留参数，用于区分读写；当前两档都按同一来源规则判定，
+                   保留是为了将来「本机免读、写需令牌」之类的收紧
         Returns:
             None 通过；否则返回 401 响应
         """
-        if not app._token:
-            return None
-        if not (write or allow_lan):
+        scope = _auth_scope()
+        if scope != 'auth':
             return None
         supplied = (request.headers.get('X-Auth-Token')
                     or request.args.get('token') or '')
@@ -115,22 +277,27 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
         return _error(401, 'unauthorized', '缺少或错误的访问密钥')
 
     # --------------------------------------------------------
-    # 读取端点（回环地址下默认免 token）
+    # 读取端点（本机回环免令牌）
     # --------------------------------------------------------
     @app.route('/api/health')
     def health():
         r = _check_token(write=False)
         if r is not None:
             return r
+        scope = _auth_scope()
         return jsonify({
             'ok': True,
             'plugin': 'flaskserver',
-            'version': 1,
+            'version': 2,
             'uptime_s': round(time.time() - app._start_time, 1),
             'flask': True,
             'modules_n': len(service.keys()),
             'lan_access': allow_lan,
+            # scope=loopback/off 时免令牌；scope=auth 时读写都要令牌
+            'scope': scope,
             'auth_enabled': bool(app._token),
+            'auth_required': scope == 'auth',
+            'loopback': scope == 'loopback',
             # 谁占着哪个串口：让 MCP/脚本能判断「连不上是因为被桌面端占用」
             'serial_owners': (service.serial_owners()
                               if hasattr(service, 'serial_owners') else {}),
@@ -138,16 +305,19 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
 
     @app.route('/api/auth/check')
     def auth_check():
-        """登录探测：始终按写级别校验（token 非空时必须带对），无副作用。
+        """登录探测：无副作用，报告本次来源需要什么级别的鉴权。
 
-        - 鉴权关闭 → 200 且 auth_enabled=false（前端免登录直接进）
-        - 密钥正确 → 200 且 auth_enabled=true
-        - 密钥缺失/错误 → 401（前端据此显示登录页）
+        - scope=loopback → 200，免令牌直接进桌面
+        - scope=off      → 200，局域网也免令牌
+        - scope=auth     → 令牌正确 200，缺失/错误 401（前端据此显示登录页）
         """
         r = _check_token(write=True)
         if r is not None:
             return r
-        return jsonify({'ok': True, 'auth_enabled': bool(app._token)})
+        scope = _auth_scope()
+        return jsonify({'ok': True, 'scope': scope,
+                        'auth_enabled': bool(app._token),
+                        'auth_required': scope == 'auth'})
 
     @app.route('/api/modules')
     def modules():
@@ -324,7 +494,7 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
                                  'attachment; filename="%s.csv"' % key})
 
     # --------------------------------------------------------
-    # 控制端点（始终需要 token）
+    # 控制端点（局域网来源需要 token，本机回环免令牌）
     # --------------------------------------------------------
     @app.route('/api/modules/<key>/icon.svg')
     def module_icon(key):
@@ -438,6 +608,65 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
         status = 200 if res.get('ok') else 400
         return jsonify(dict(res, ok=res.get('ok', False))), status
 
+    # --------------------------------------------------------
+    # 模块专属参数（网页参数卡）
+    #
+    # 参数 schema 与读写逻辑都在内核里；这里只做协议翻译：
+    # GET 返回 schema + 模块级/当前通道级值，POST 写单个参数。
+    # 内核写入后自行 save_config() 并发 channels_changed 事件，
+    # 因此桌面端与网页端会通过同一套 SSE/事件链路同步刷新。
+    # --------------------------------------------------------
+    @app.route('/api/modules/<key>/settings')
+    def module_settings(key):
+        r = _check_token(write=False)
+        if r is not None:
+            return r
+        if key not in service.keys():
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        raw = request.args.get('channel_id')
+        cid = None
+        if raw not in (None, ''):
+            try:
+                cid = int(raw)
+            except (TypeError, ValueError):
+                return _error(400, 'bad_request', 'channel_id 必须是整数')
+        data = service.settings(key, channel_id=cid)
+        if data is None:
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        payload = {'ok': True, 'key': key}
+        payload.update(data)
+        return jsonify(payload)
+
+    @app.route('/api/modules/<key>/settings', methods=['POST'])
+    def module_settings_set(key):
+        r = _check_token(write=True)
+        if r is not None:
+            return r
+        if key not in service.keys():
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        body = _json_body()
+        pkey = body.get('key')
+        if not isinstance(pkey, str) or not pkey.strip():
+            return _error(400, 'bad_request', '缺少参数 key')
+        if 'value' not in body:
+            return _error(400, 'bad_request', '缺少参数 value')
+        cid = body.get('channel_id')
+        if cid is not None:
+            try:
+                cid = int(cid)
+            except (TypeError, ValueError):
+                return _error(400, 'bad_request', 'channel_id 必须是整数')
+        res = service.set_parameter(key, pkey.strip(), body.get('value'), cid)
+        ok = bool(res.get('ok'))
+        if ok:
+            # 成功后附带最新值，前端无需再发一次 GET
+            latest = service.settings(key, channel_id=cid)
+            if latest is not None:
+                res = dict(res, **latest)
+        error = res.get('error') if isinstance(res, dict) else None
+        status = 200 if ok else (404 if error == 'channel_not_found' else 400)
+        return jsonify(dict(res, ok=ok)), status
+
     @app.route('/api/token/regenerate', methods=['POST'])
     def regenerate():
         r = _check_token(write=True)
@@ -449,7 +678,7 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
         new_token = regen()
         app._token = new_token
         return jsonify({'ok': True, 'token': new_token,
-                        'message': '旧密钥立即失效'})
+                        'message': '旧密钥立即失效（本机访问不受影响）'})
 
     # --------------------------------------------------------
     # 网页字体与外观设置
@@ -526,18 +755,30 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
                 choices.append({'value': '', 'label': label})
             elif not installed or value in installed:
                 choices.append({'value': value, 'label': label})
+        ip = _lan_ip()
+        port = getattr(app, '_port', 0)
+        lan_on = bool(app._allow_lan)
         return jsonify({'ok': True, 'font': _web_font_family(),
                         'font_embedded': font_ok, 'font_name': WEB_FONT_FACE,
-                        'choices': choices})
+                        'choices': choices,
+                        # 局域网访问：以当前实际监听的 app 为准（重启后由插件回填）
+                        'lan_access': lan_on,
+                        'lan_available': bool(ip),
+                        # 只有真开了局域网才给地址：否则前端会显示一个连不上的地址
+                        'lan_url': ('http://%s:%s' % (ip, port))
+                        if lan_on and ip and port else '',
+                        'auth_enabled': bool(app._token)})
 
     @app.route('/api/settings/web', methods=['POST'])
     def web_settings_set():
         r = _check_token(write=True)
         if r is not None:
             return r
+        body = _json_body()
+        if 'lan_access' in body:
+            return _set_lan_access(body.get('lan_access'))
         if app_cfg is None:
             return _error(503, 'not_supported', '当前运行方式不支持修改网页设置')
-        body = _json_body()
         font = body.get('font')
         if not isinstance(font, str):
             return _error(400, 'bad_request', 'font 必须是字符串')
@@ -554,11 +795,116 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
         return jsonify({'ok': True, 'font': font, 'message': '字体已切换'})
 
     # --------------------------------------------------------
+    # 运行日志设置（与桌面端设置页共用 app_config.json）
+    # --------------------------------------------------------
+    @app.route('/api/settings/log')
+    def log_settings():
+        r = _check_token(write=False)
+        if r is not None:
+            return r
+        cfg = _read_log_config()
+        try:
+            import core as _core
+            log_path = _core.get_log_file_path()
+            log_exists = os.path.isfile(log_path)
+            log_size = os.path.getsize(log_path) if log_exists else 0
+        except Exception:
+            log_path, log_exists, log_size = '', False, 0
+        return jsonify({'ok': True, 'enabled': cfg['enabled'],
+                        'level': cfg['level'], 'max_entries': cfg['max_entries'],
+                        'levels': list(_LOG_LEVELS),
+                        'log_path': log_path, 'log_exists': log_exists,
+                        'log_size': log_size})
+
+    @app.route('/api/settings/log', methods=['POST'])
+    def log_settings_set():
+        r = _check_token(write=True)
+        if r is not None:
+            return r
+        body = _json_body()
+        if not body:
+            return _error(400, 'bad_request', '请求体不能为空')
+        enabled = level = max_entries = None
+        if 'enabled' in body:
+            if not isinstance(body['enabled'], bool):
+                return _error(400, 'bad_request', 'enabled 必须是布尔值')
+            enabled = body['enabled']
+        if 'level' in body:
+            v = str(body['level']).lower()
+            if v not in _LOG_LEVELS:
+                return _error(400, 'bad_value',
+                              'level 必须是 %s 之一' % ', '.join(_LOG_LEVELS))
+            level = v
+        if 'max_entries' in body:
+            try:
+                max_entries = int(body['max_entries'])
+                if not (100 <= max_entries <= 200000):
+                    raise ValueError
+            except (TypeError, ValueError):
+                return _error(400, 'bad_value', 'max_entries 必须是 100~200000 的整数')
+        # 写配置（持久化）+ 即时生效（本进程）
+        try:
+            _write_log_config(enabled, level, max_entries)
+        except Exception as e:
+            return _error(500, 'save_failed', '保存失败：%s' % e)
+        try:
+            import core as _core
+            if enabled is not None:
+                _core.set_log_enabled(enabled)
+            if level is not None:
+                _core.set_log_level(level)
+            if max_entries is not None:
+                _core.set_log_max_entries(max_entries)
+        except Exception as e:
+            return _error(500, 'apply_failed', '配置已保存，但即时生效失败：%s' % e)
+        cfg = _read_log_config()
+        return jsonify({'ok': True, 'enabled': cfg['enabled'],
+                        'level': cfg['level'], 'max_entries': cfg['max_entries'],
+                        'message': '日志设置已保存并生效'})
+
+    @app.route('/api/logs/download')
+    def log_download():
+        r = _check_token(write=False)
+        if r is not None:
+            return r
+        try:
+            import core as _core
+            log_path = _core.get_log_file_path()
+        except Exception:
+            log_path = ''
+        if not log_path or not os.path.isfile(log_path):
+            return _error(404, 'no_log', '暂无日志文件（请先开启运行日志）')
+        return send_file(log_path, mimetype='application/json',
+                         as_attachment=True,
+                         download_name='logs.json', conditional=True)
+
+    def _set_lan_access(enabled):
+        """网页端切换「局域网访问」：写配置并由插件重启服务重新绑定网卡。"""
+        ctl = getattr(app, '_lan_control', None)
+        if not callable(ctl):
+            return _error(503, 'not_supported', '当前运行方式不支持切换局域网访问')
+        if not isinstance(enabled, bool):
+            return _error(400, 'bad_request', 'lan_access 必须是布尔值')
+        ok, msg = ctl(enabled)
+        if not ok:
+            return _error(500, 'restart_failed', msg)
+        # 注意：这里读的是**旧 app** 的属性（服务已重启，旧 app 即将被回收），
+        # 但端口在重启前后不变（同端口重绑），lan_url 仍正确
+        ip = _lan_ip()
+        port = getattr(app, '_port', 0)
+        return jsonify({'ok': True, 'lan_access': enabled, 'message': msg,
+                        'lan_url': ('http://%s:%s' % (ip, port))
+                        if enabled and ip and port else ''})
+
+    # --------------------------------------------------------
     # 仪表盘静态页（/ 返回 index.html）
     # --------------------------------------------------------
     @app.route('/')
     def index():
-        return app.send_static_file('index.html')
+        resp = app.make_response(app.send_static_file('index.html'))
+        # 页面本身不缓存：改文案/换版本后刷新即生效
+        resp.headers['Cache-Control'] = 'no-cache'
+        return resp
 
     @app.errorhandler(404)
     def not_found(_e):
