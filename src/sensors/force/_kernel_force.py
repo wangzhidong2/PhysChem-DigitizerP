@@ -168,13 +168,17 @@ class ForceKernel(MultiChannelKernel):
         return self.channels[0] if self.channels else None
 
     # ---------------- 单位 ----------------
+    def unit_factor(self):
+        """当前单位相对克值的换算系数（未校准数据不乘）。"""
+        if self.current_unit == 'kg':
+            return 1.0 / 1000.0
+        if self.current_unit == 'N':
+            return GRAVITY / 1000.0
+        return 1.0
+
     def convert_unit(self, value_grams):
         """将克值转换为当前单位值（未校准数据不经过这里）。"""
-        if self.current_unit == 'kg':
-            return value_grams / 1000.0
-        if self.current_unit == 'N':
-            return value_grams / 1000.0 * GRAVITY
-        return value_grams
+        return value_grams * self.unit_factor()
 
     def unit_str(self, channel=None):
         """当前单位字符串（未校准通道显示 raw）。"""
@@ -405,6 +409,8 @@ class ForceKernel(MultiChannelKernel):
                                     for r in ch.raw_data]
             else:
                 ch.force_data[:] = [float(r) for r in ch.raw_data]
+            # 长度不变但值整体改写：增量统计缓存必须失效
+            ch.invalidate_stats()
 
     # ---------------- 行解析（固件控制消息） ----------------
     def _handle_line(self, cid, line):

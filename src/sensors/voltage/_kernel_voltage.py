@@ -231,9 +231,13 @@ class VoltageKernel(MultiChannelKernel):
         return actual_voltage
 
     # 单位换算：内部 voltage_data 始终存伏特，按当前单位返回显示值
+    def unit_factor(self):
+        """当前显示单位相对伏特的换算系数。"""
+        return UNIT_FACTORS.get(self.current_unit, 1.0)
+
     def to_current_unit(self, voltage_v):
         """伏特 → 当前单位"""
-        return voltage_v * UNIT_FACTORS.get(self.current_unit, 1.0)
+        return voltage_v * self.unit_factor()
 
     def set_unit(self, unit):
         """切换显示单位（kV / V / mV）。内部数据不变，只影响显示与 CSV 表头。"""
@@ -339,6 +343,8 @@ class VoltageKernel(MultiChannelKernel):
                     continue
                 ch.voltage_data[:] = [
                     self.adc_to_voltage(r, channel=ch) for r in ch.raw_data]
+                # 长度不变但值整体改写：增量统计缓存必须失效
+                ch.invalidate_stats()
 
     # ---------------- 快照 / 导出 ----------------
     def ai_data(self):

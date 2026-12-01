@@ -1022,21 +1022,22 @@ def _normalize_color(color):
     return color
 
 
-def _to_plot_array(values):
-    """把曲线数据转成 numpy 数组（一次 C 侧转换，之后各帧零拷贝复用）。
+def _to_plot_array(values, scale=1.0):
+    """把曲线数据转成 numpy 数组，并按需整批缩放。
 
-    实时路径每 100ms 重新提交一次事务，旧实现用 list() 复制，会把模块
-    传来的 ndarray 摊平成 Python 列表，pyqtgraph 的 setData 内部又要再
-    转回 ndarray —— 等于每帧多跑两遍 O(N) 的纯 Python 循环。数万点时
-    这一项就是每帧几十毫秒的额外开销，直接给 ndarray 后 setData 复用
-    同一份内存，实时刷新明显更轻。
+    scale 用于「显示单位 ≠ 内部单位」的模块（电流 A→mA、电压 V→mV、
+    力 g→kg/N）。旧实现是每帧 ``[换算(v) for v in 数据]``，Python 级
+    循环在 5 万点时单路就要 3ms 以上；统一走 numpy 后一次整批乘法
+    （同规模约 0.02ms），且 setData 直接复用同一份内存。
     """
     import numpy as np
     if isinstance(values, np.ndarray):
-        return values if values.dtype == np.float64 else np.asarray(values, dtype=float)
-    if not isinstance(values, (list, tuple)):
-        values = list(values)      # 兼容生成器
-    return np.asarray(values, dtype=float)
+        arr = values if values.dtype == np.float64 else np.asarray(values, dtype=float)
+    else:
+        if not isinstance(values, (list, tuple)):
+            values = list(values)      # 兼容生成器
+        arr = np.asarray(values, dtype=float)
+    return arr * scale if scale != 1.0 else arr
 
 
 def _series_fingerprint(values):
@@ -1401,14 +1402,16 @@ class ChartPanel(QWidget):
         ]
 
     def plot(self, x, y, color='#0078d4', width=2, label=None, index=0,
-             series_id=None):
+             series_id=None, scale=1.0):
         """在第 index 个子图上绘制一条曲线。
 
         series_id: 曲线的稳定标识（模块传通道 id），用于「拟合对象」选择。
         不传时退回用 label 作标识；两者都没有时该曲线不参与单独选择。
+        scale: y 数据的显示换算系数（如电流 A→mA 传 1000）。换算由 numpy
+        整批完成，模块不要再自己写 Python 列表推导。
         """
         self._spec[index]['plot'].append(
-            {'x': _to_plot_array(x), 'y': _to_plot_array(y),
+            {'x': _to_plot_array(x), 'y': _to_plot_array(y, scale),
              'color': _normalize_color(color),
              'width': width, 'label': label, 'series_id': series_id})
 

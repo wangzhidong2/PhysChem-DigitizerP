@@ -312,16 +312,15 @@ class UltrasonicWidget(ChannelPanelMixin, QWidget):
         """更新统计信息：每路有数据的通道各显示一行统计。"""
         parts = []
         for ch in self.channels:
-            if not ch.data_points:
+            # 增量统计：只累计新增点，不再每次重算全部历史数据
+            stats = self.kernel.channel_stats(ch)
+            if not stats.get('count'):
                 continue
-            avg_distance = np.mean(ch.data_points)
-            max_distance = np.max(ch.data_points)
-            min_distance = np.min(ch.data_points)
             parts.append(
-                f"{ch.name}: 点数 {len(ch.data_points)} | "
-                f"平均 {avg_distance:.2f}cm | "
-                f"最大 {max_distance:.2f}cm | "
-                f"最小 {min_distance:.2f}cm")
+                f"{ch.name}: 点数 {stats['count']} | "
+                f"平均 {stats['mean']:.2f}cm | "
+                f"最大 {stats['max']:.2f}cm | "
+                f"最小 {stats['min']:.2f}cm")
         if parts:
             self.stats_label.setText("统计: " + " ‖ ".join(parts))
 
@@ -339,29 +338,31 @@ class UltrasonicWidget(ChannelPanelMixin, QWidget):
             return
         c = self.chart
         c.begin()
-        all_t = []
-        all_d = []
         # 每路一条曲线：颜色 = 各通道行色块上选的颜色，图例 = 通道名
         for ch in active:
             c.plot(ch.time_data, ch.data_points, color=ch.color, width=2,
                    label=ch.name, series_id=str(ch.id))
-            all_t.extend(ch.time_data)
-            all_d.extend(ch.data_points)
         c.set_labels('时间 (秒)', '距离 (厘米)')
         c.set_title('距离传感器的距离 - 实时数据（多路对比）' if len(active) > 1
                     else '距离传感器的距离 - 实时数据')
         c.legend()
 
-        # 自动调整坐标轴范围
-        if len(all_t) > 1:
-            time_range = max(all_t) - min(all_t)
-            distance_range = max(all_d) - min(all_d)
-
-            if time_range > 0:
-                c.set_xlim(min(all_t), max(all_t))
+        # 自动调整坐标轴范围：横轴取首末点，纵轴用增量统计的极值
+        x_lo = min(ch.time_data[0] for ch in active)
+        x_hi = max(ch.time_data[-1] for ch in active)
+        if x_hi > x_lo:
+            c.set_xlim(x_lo, x_hi)
+        dist_mins, dist_maxs = [], []
+        for ch in active:
+            stats = self.kernel.channel_stats(ch)
+            if stats.get('count'):
+                dist_mins.append(stats['min'])
+                dist_maxs.append(stats['max'])
+        if dist_mins:
+            distance_range = max(dist_maxs) - min(dist_mins)
             if distance_range > 0:
-                c.set_ylim(min(all_d) - 0.1 * distance_range,
-                           max(all_d) + 0.1 * distance_range)
+                c.set_ylim(min(dist_mins) - 0.1 * distance_range,
+                           max(dist_maxs) + 0.1 * distance_range)
         c.end()
 
 

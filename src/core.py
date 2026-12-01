@@ -1642,6 +1642,65 @@ class SensorKernel:
         self._bus.close()
 
 
+class SeriesStats:
+    """单序列增量统计缓存（纯 Python，追加 O(1)）。
+
+    数据只增不改时，每次只累计新增的点；序列清空（长度变短）自动重算。
+    注意：调用方用 ``seq[:] = [...]`` 整体改写数据后，必须调用
+    ``ChannelBase.invalidate_stats()``（内部 ``reset()``），否则长度不变、
+    缓存不会失效，统计会停在旧值。
+
+    均值/方差用 Welford 递推，避免「平方和减均方」在恒温、恒压这类
+    小波动场景下的数值抵消（否则 σ 可能算成负的或明显失真）。
+    """
+    __slots__ = ('count', 'mean', 'm2', 'min', 'max', 'peak', 'sumsq')
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.count = 0
+        self.mean = 0.0
+        self.m2 = 0.0
+        self.min = None
+        self.max = None
+        self.peak = 0.0
+        self.sumsq = 0.0
+
+    def update(self, values):
+        """累计新增数据并返回统计快照（无数据时 count=0）。"""
+        n = len(values)
+        if n < self.count:          # 被清空/重建：从头累计
+            self.reset()
+        for v in values[self.count:]:
+            v = float(v)
+            self.count += 1
+            delta = v - self.mean
+            self.mean += delta / self.count
+            self.m2 += delta * (v - self.mean)
+            self.sumsq += v * v
+            if self.min is None or v < self.min:
+                self.min = v
+            if self.max is None or v > self.max:
+                self.max = v
+            if abs(v) > self.peak:
+                self.peak = abs(v)
+        return self.snapshot()
+
+    def snapshot(self):
+        if self.count == 0:
+            return {'count': 0}
+        return {
+            'count': self.count,
+            'mean': self.mean,
+            'min': self.min,
+            'max': self.max,
+            'std': (max(self.m2, 0.0) / self.count) ** 0.5,
+            'rms': (self.sumsq / self.count) ** 0.5,
+            'peak': self.peak,
+        }
+
+
 class ChannelBase:
     """多通道内核中一路连接的公共数据模型（纯 Python，不持有 Qt 控件）。
 
@@ -1670,6 +1729,12 @@ class ChannelBase:
         self.live_window = deque(maxlen=10)
         # 上次记录样本的主机相对秒（采样间隔过滤，每路独立）
         self.last_sample_s = None
+        # value_data 的增量统计缓存（见 SeriesStats / channel_stats）
+        self._series_stats = SeriesStats()
+
+    def invalidate_stats(self):
+        """value_data 被整体改写（校准/去皮/切单位）后调用，强制重算统计。"""
+        self._series_stats.reset()
 
 
 class MultiChannelKernel(SensorKernel):
@@ -1722,6 +1787,15 @@ class MultiChannelKernel(SensorKernel):
     def after_restore_channels(self):
         """通道恢复完成后的模块级收尾（镜像顶层字段、重算系数等）。"""
         pass
+
+    # ---------------- 统计 ----------------
+    def channel_stats(self, channel):
+        """一路通道 value_data 的增量统计（O(新增点数)，与历史长度无关）。
+
+        子类须把物理数据别名到 ``channel.value_data``；整体改写数据后
+        调用 ``channel.invalidate_stats()`` 让缓存重算。
+        """
+        return channel._series_stats.update(channel.value_data)
 
     def _restore_channels(self):
         """按配置重建通道；旧版单通道配置自动迁移为一路通道。"""

@@ -892,19 +892,17 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         """统计栏：每路有数据的通道各显示一行统计（点数/均值/极值/σ）。"""
         parts = []
         for ch in self.channels:
-            if not ch.voltage_data:
+            # 增量统计：只累计新增点，不再每次重算全部历史数据
+            stats = self.kernel.channel_stats(ch)
+            if not stats.get('count'):
                 continue
-            avg_v = np.mean(ch.voltage_data)
-            max_v = np.max(ch.voltage_data)
-            min_v = np.min(ch.voltage_data)
-            std_v = np.std(ch.voltage_data)
             u = self.current_unit
             parts.append(
-                f"{ch.name}: 点数 {len(ch.voltage_data)} | "
-                f"均={self.format_voltage(avg_v)}{u} | "
-                f"最大={self.format_voltage(max_v)}{u} | "
-                f"最小={self.format_voltage(min_v)}{u} | "
-                f"σ={self.format_voltage(std_v)}{u}")
+                f"{ch.name}: 点数 {stats['count']} | "
+                f"均={self.format_voltage(stats['mean'])}{u} | "
+                f"最大={self.format_voltage(stats['max'])}{u} | "
+                f"最小={self.format_voltage(stats['min'])}{u} | "
+                f"σ={self.format_voltage(stats['std'])}{u}")
         if parts:
             self.stats_label.setText("统计: " + " ‖ ".join(parts))
 
@@ -921,20 +919,22 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
             return
         c = self.chart
         c.begin()
-        all_t = []
         # 每路一条曲线：颜色 = 各通道行色块上选的颜色，图例 = 通道名
+        # 单位换算交给 ChartPanel 的 numpy 整批乘法（scale），不再逐点循环
+        scale = self.kernel.unit_factor()
         for ch in active:
-            display_data = [self.to_current_unit(v) for v in ch.voltage_data]
-            c.plot(ch.time_data, display_data, color=ch.color, width=2,
+            c.plot(ch.time_data, ch.voltage_data, color=ch.color, width=2,
                    label=f'{ch.name} ({self.current_unit})',
-                   series_id=str(ch.id))
-            all_t.extend(ch.time_data)
+                   series_id=str(ch.id), scale=scale)
         c.set_labels('时间 (秒)', f'电压 ({self.current_unit})')
         c.set_title('电压传感器实时数据（多路对比）' if len(active) > 1
                     else '电压传感器实时数据')
         c.legend()
-        if len(all_t) > 1:
-            c.set_xlim(min(all_t), max(all_t))
+        # 横轴范围取各路首末点：time_data 单调递增，不必全量扫描
+        x_lo = min(ch.time_data[0] for ch in active)
+        x_hi = max(ch.time_data[-1] for ch in active)
+        if x_hi > x_lo:
+            c.set_xlim(x_lo, x_hi)
         c.end()
 
 

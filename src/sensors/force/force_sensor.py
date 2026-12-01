@@ -670,22 +670,21 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
     def update_stats(self):
         """统计栏：每路有数据的通道各显示一行统计（按各自校准状态换算）。"""
         parts = []
+        # 统计在内核里按「克值」增量累计；显示时整体乘单位系数即可
+        # （线性变换：均值/极值/σ 同乘，不用再逐点换算一遍）
+        factor = self.kernel.unit_factor()
         for ch in self.channels:
-            if not ch.force_data:
+            stats = self.kernel.channel_stats(ch)
+            if not stats.get('count'):
                 continue
             unit = self.get_unit_str(ch)
-            converted_data = ([self.convert_unit(v) for v in ch.force_data]
-                              if ch.calibrated else list(ch.force_data))
-            avg_force = np.mean(converted_data)
-            max_force = np.max(converted_data)
-            min_force = np.min(converted_data)
-            std_force = np.std(converted_data)
+            k = factor if ch.calibrated else 1.0
             parts.append(
-                f"{ch.name}: 点数 {len(ch.force_data)} | "
-                f"平均={avg_force:.4f}{unit} | "
-                f"最大={max_force:.4f}{unit} | "
-                f"最小={min_force:.4f}{unit} | "
-                f"σ={std_force:.4f}")
+                f"{ch.name}: 点数 {stats['count']} | "
+                f"平均={stats['mean'] * k:.4f}{unit} | "
+                f"最大={stats['max'] * k:.4f}{unit} | "
+                f"最小={stats['min'] * k:.4f}{unit} | "
+                f"σ={stats['std'] * abs(k):.4f}")
         if parts:
             self.stats_label.setText("统计: " + " ‖ ".join(parts))
 
@@ -703,22 +702,22 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
         ylabel = self.get_chart_ylabel()
         c = self.chart
         c.begin()
-        all_t = []
         # 每路一条曲线：颜色 = 各通道行色块上选的颜色，图例 = 通道名
+        # 单位换算交给 ChartPanel 的 numpy 整批乘法（scale），不再逐点循环
+        factor = self.kernel.unit_factor()
         for ch in active:
-            if ch.calibrated:
-                converted_data = [self.convert_unit(v) for v in ch.force_data]
-            else:
-                converted_data = list(ch.force_data)
-            c.plot(ch.time_data, converted_data, color=ch.color, width=2,
-                   label=f'{ch.name} ({ylabel})', series_id=str(ch.id))
-            all_t.extend(ch.time_data)
+            c.plot(ch.time_data, ch.force_data, color=ch.color, width=2,
+                   label=f'{ch.name} ({ylabel})', series_id=str(ch.id),
+                   scale=factor if ch.calibrated else 1.0)
         c.set_labels('时间 (秒)', ylabel)
         c.set_title('力传感器实时数据（多路对比）' if len(active) > 1
                     else '力传感器实时数据')
         c.legend()
-        if len(all_t) > 1:
-            c.set_xlim(min(all_t), max(all_t))
+        # 横轴范围取各路首末点：time_data 单调递增，不必全量扫描
+        x_lo = min(ch.time_data[0] for ch in active)
+        x_hi = max(ch.time_data[-1] for ch in active)
+        if x_hi > x_lo:
+            c.set_xlim(x_lo, x_hi)
         c.end()
 
 

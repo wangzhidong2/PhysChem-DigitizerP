@@ -64,6 +64,8 @@ class CurrentChannel(ChannelBase):
         # 采集数据（内部电流单位：安培）
         self.vsensor_data = []
         self.current_data = []
+        # 基类统计/快照按 value_data 取数；保持与其他模块一致的别名
+        self.value_data = self.current_data
 
 
 class CurrentKernel(MultiChannelKernel):
@@ -236,9 +238,13 @@ class CurrentKernel(MultiChannelKernel):
         i_neg = (0.0 - src['v_quiescent']) / sensitivity
         return min(i_pos, i_neg), max(i_pos, i_neg), max_adc, src
 
+    def unit_factor(self):
+        """当前显示单位相对内部单位（安培）的换算系数。"""
+        return self.UNIT_FACTORS.get(self.current_unit, 1.0)
+
     def to_current_unit(self, current_a):
         """安培 → 当前单位。"""
-        return current_a * self.UNIT_FACTORS.get(self.current_unit, 1.0)
+        return current_a * self.unit_factor()
 
     def format_current(self, current_a):
         """格式化显示：根据数量级自动选小数位。"""
@@ -367,20 +373,7 @@ class CurrentKernel(MultiChannelKernel):
     def compute_ac_rms(self, channel):
         return self._compute_ac_rms(channel)
 
-    def channel_stats(self, channel):
-        """一路已采电流序列的统计量（内部单位安培）。"""
-        if not channel.current_data:
-            return {'count': 0}
-        arr = np.array(channel.current_data, dtype=float)
-        return {
-            'count': int(arr.size),
-            'mean': float(np.mean(arr)),
-            'min': float(np.min(arr)),
-            'max': float(np.max(arr)),
-            'std': float(np.std(arr)),
-            'rms': float(np.sqrt(np.mean(arr ** 2))),
-            'peak': float(np.max(np.abs(arr))),
-        }
+    # channel_stats 由 MultiChannelKernel 统一提供（value_data 增量统计）
 
     # ---------------- 快照 / 导出 ----------------
     def ai_data(self):

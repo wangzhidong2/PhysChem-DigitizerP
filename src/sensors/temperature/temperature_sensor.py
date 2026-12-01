@@ -412,14 +412,16 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
         """统计栏：每路有数据的通道各显示一行统计。"""
         parts = []
         for ch in self.channels:
-            if not ch.temp_data:
+            # 增量统计：只累计新增点，不再每次重算全部历史数据
+            stats = self.kernel.channel_stats(ch)
+            if not stats.get('count'):
                 continue
             parts.append(
-                f"{ch.name}: 点数 {len(ch.temp_data)} | "
-                f"平均 {np.mean(ch.temp_data):.2f}℃ | "
-                f"最高 {np.max(ch.temp_data):.2f}℃ | "
-                f"最低 {np.min(ch.temp_data):.2f}℃ | "
-                f"σ={np.std(ch.temp_data):.3f}")
+                f"{ch.name}: 点数 {stats['count']} | "
+                f"平均 {stats['mean']:.2f}℃ | "
+                f"最高 {stats['max']:.2f}℃ | "
+                f"最低 {stats['min']:.2f}℃ | "
+                f"σ={stats['std']:.3f}")
         if parts:
             self.stats_label.setText("统计: " + " ‖ ".join(parts))
 
@@ -437,27 +439,30 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
             return
         c = self.chart
         c.begin()
-        all_t = []
-        all_temp = []
         # 每路一条曲线：颜色 = 各通道行色块上选的颜色，图例 = 通道名
         for ch in active:
             c.plot(ch.time_data, ch.temp_data, color=ch.color, width=2,
                    label=ch.name, series_id=str(ch.id))
-            all_t.extend(ch.time_data)
-            all_temp.extend(ch.temp_data)
         c.set_labels('时间 (秒)', '温度 (℃)')
         c.set_title('DS18B20 温度 - 实时数据（多路对比）' if len(active) > 1
                     else 'DS18B20 温度 - 实时数据')
         c.legend()
 
         # 自动调整坐标轴范围（温度恒定也要留出边距）
-        if len(all_t) > 1:
-            time_range = max(all_t) - min(all_t)
-            temp_range = max(all_temp) - min(all_temp)
-            if time_range > 0:
-                c.set_xlim(min(all_t), max(all_t))
-            pad = max(0.5, 0.1 * temp_range)
-            c.set_ylim(min(all_temp) - pad, max(all_temp) + pad)
+        # 横轴取首末点；纵轴用增量统计的极值，都不再全量扫描数据
+        x_lo = min(ch.time_data[0] for ch in active)
+        x_hi = max(ch.time_data[-1] for ch in active)
+        if x_hi > x_lo:
+            c.set_xlim(x_lo, x_hi)
+        temp_mins, temp_maxs = [], []
+        for ch in active:
+            stats = self.kernel.channel_stats(ch)
+            if stats.get('count'):
+                temp_mins.append(stats['min'])
+                temp_maxs.append(stats['max'])
+        if temp_mins:
+            pad = max(0.5, 0.1 * (max(temp_maxs) - min(temp_mins)))
+            c.set_ylim(min(temp_mins) - pad, max(temp_maxs) + pad)
         c.end()
 
     def _apply_cleared_ui(self):

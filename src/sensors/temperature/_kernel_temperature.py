@@ -136,6 +136,8 @@ class TemperatureKernel(MultiChannelKernel):
         # 偏移变化后，已采集的曲线整体平移，避免历史点与新点基准不一致
         ch.temp_data[:] = [self._clamp_temp(raw + value)
                            for raw in ch.sensor_temp_data]
+        # 长度不变但值整体平移：增量统计缓存必须失效
+        ch.invalidate_stats()
         if self.channels and ch is self.channels[0]:
             self.offset_c = value
         self.save_config()
@@ -173,6 +175,8 @@ class TemperatureKernel(MultiChannelKernel):
             ch.offset_c = round(-reading, 3)
             ch.temp_data[:] = [self._clamp_temp(raw + ch.offset_c)
                                for raw in ch.sensor_temp_data]
+            # 长度不变但值整体平移：增量统计缓存必须失效
+            ch.invalidate_stats()
             if self.channels and ch is self.channels[0]:
                 self.offset_c = ch.offset_c
             applied.append(ch.name)

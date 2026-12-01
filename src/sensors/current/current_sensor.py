@@ -775,15 +775,14 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
             return
         c = self.chart
         c.begin()
-        all_t = []
         label = f'电流 ({self.current_unit})'
         # 每路一条曲线：颜色 = 各通道行色块上选的颜色，图例 = 通道名
+        # 单位换算交给 ChartPanel 的 numpy 整批乘法（scale），不再逐点循环
+        scale = self.kernel.unit_factor()
         for ch in active:
-            display_data = [self.kernel.to_current_unit(v) for v in ch.current_data]
-            c.plot(ch.time_data, display_data, color=ch.color, width=2,
+            c.plot(ch.time_data, ch.current_data, color=ch.color, width=2,
                    label=f'{ch.name} ({self.current_unit})',
-                   series_id=str(ch.id))
-            all_t.extend(ch.time_data)
+                   series_id=str(ch.id), scale=scale)
         # AC 模式：单路可见时叠加该路 RMS 参考线（多路时各路 RMS 不同，不画）
         if self.current_mode == 'AC' and len(active) == 1 and \
                 len(active[0].current_data) >= self.ac_rms_window:
@@ -799,8 +798,11 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
         c.set_title('电流传感器实时数据（多路对比）' if len(active) > 1
                     else '电流传感器实时数据')
         c.legend()
-        if len(all_t) > 1:
-            c.set_xlim(min(all_t), max(all_t))
+        # 横轴范围取各路首末点：time_data 单调递增，不必全量扫描
+        x_lo = min(ch.time_data[0] for ch in active)
+        x_hi = max(ch.time_data[-1] for ch in active)
+        if x_hi > x_lo:
+            c.set_xlim(x_lo, x_hi)
         c.end()
 
     # ------------------------------------------------------------------

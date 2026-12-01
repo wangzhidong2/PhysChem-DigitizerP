@@ -384,18 +384,16 @@ class PhSensorWidget(ChannelPanelMixin, QWidget):
         """统计栏：每路有数据的通道各显示一行统计。"""
         parts = []
         for ch in self.channels:
-            if not ch.ph_data:
+            # 增量统计：只累计新增点，不再每次重算全部历史数据
+            stats = self.kernel.channel_stats(ch)
+            if not stats.get('count'):
                 continue
-            avg_ph = np.mean(ch.ph_data)
-            max_ph = np.max(ch.ph_data)
-            min_ph = np.min(ch.ph_data)
-            std_ph = np.std(ch.ph_data)
             parts.append(
-                f"{ch.name}: 点数 {len(ch.ph_data)} | "
-                f"平均 pH={avg_ph:.2f} | "
-                f"最大 pH={max_ph:.2f} | "
-                f"最小 pH={min_ph:.2f} | "
-                f"σ={std_ph:.3f}")
+                f"{ch.name}: 点数 {stats['count']} | "
+                f"平均 pH={stats['mean']:.2f} | "
+                f"最大 pH={stats['max']:.2f} | "
+                f"最小 pH={stats['min']:.2f} | "
+                f"σ={stats['std']:.3f}")
         if parts:
             self.stats_label.setText("统计: " + " ‖ ".join(parts))
 
@@ -413,12 +411,10 @@ class PhSensorWidget(ChannelPanelMixin, QWidget):
             return
         c = self.chart
         c.begin()
-        all_t = []
         # 每路一条曲线：颜色 = 各通道行色块上选的颜色，图例 = 通道名
         for ch in active:
             c.plot(ch.time_data, ch.ph_data, color=ch.color, width=2,
                    label=ch.name, series_id=str(ch.id))
-            all_t.extend(ch.time_data)
         # 参考线（中性pH=7）
         c.hline(7.0, color='r', style='dash', alpha=0.5, label='中性(pH=7)')
         c.set_labels('时间 (秒)', 'pH值')
@@ -426,9 +422,11 @@ class PhSensorWidget(ChannelPanelMixin, QWidget):
                     else 'pH传感器实时数据')
         c.set_ylim(0, 14)
         c.legend()
-        # 自动调整坐标轴范围
-        if len(all_t) > 1:
-            c.set_xlim(min(all_t), max(all_t))
+        # 横轴范围取各路首末点：time_data 单调递增，不必全量扫描
+        x_lo = min(ch.time_data[0] for ch in active)
+        x_hi = max(ch.time_data[-1] for ch in active)
+        if x_hi > x_lo:
+            c.set_xlim(x_lo, x_hi)
         c.end()
 
 

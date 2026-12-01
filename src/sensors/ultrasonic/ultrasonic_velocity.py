@@ -356,16 +356,15 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
         """更新速度统计信息：每路有数据的通道各显示一行统计。"""
         parts = []
         for ch in self.channels:
-            if not ch.velocity_data:
+            # 增量统计：只累计新增点，不再每次重算全部历史数据
+            stats = self.kernel.channel_stats(ch)
+            if not stats.get('count'):
                 continue
-            avg_velocity = np.mean(ch.velocity_data)
-            max_velocity = np.max(ch.velocity_data)
-            min_velocity = np.min(ch.velocity_data)
             parts.append(
-                f"{ch.name}: 点数 {len(ch.velocity_data)} | "
-                f"平均 {avg_velocity:.2f}cm/s | "
-                f"最大 {max_velocity:.2f}cm/s | "
-                f"最小 {min_velocity:.2f}cm/s")
+                f"{ch.name}: 点数 {stats['count']} | "
+                f"平均 {stats['mean']:.2f}cm/s | "
+                f"最大 {stats['max']:.2f}cm/s | "
+                f"最小 {stats['min']:.2f}cm/s")
         if parts:
             self.velocity_stats_label.setText(
                 "速度统计: " + " ‖ ".join(parts))
@@ -384,13 +383,11 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
             return
         c = self.chart
         c.begin()
-        all_t = []
         # 子图0：距离-时间图（每路一条曲线，颜色 = 通道色）
         for ch in active:
             c.plot(ch.time_data, ch.distance_data,
                    color=ch.color, width=2, index=0, label=ch.name,
                    series_id=str(ch.id))
-            all_t.extend(ch.time_data)
         c.set_labels('时间 (秒)', '距离 (厘米)', index=0)
         c.set_title('距离传感器的距离（多路对比）' if len(active) > 1
                     else '距离传感器的距离', index=0)
@@ -406,9 +403,12 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
         c.set_title('物体运动速度 - 回声定位法（多路对比）' if len(active) > 1
                     else '物体运动速度 - 回声定位法', index=1)
         c.legend(index=1)
-        if len(all_t) > 1:
-            c.set_xlim(min(all_t), max(all_t), index=0)
-            c.set_xlim(min(all_t), max(all_t), index=1)
+        # 横轴范围取各路首末点：time_data 单调递增，不必全量扫描
+        x_lo = min(ch.time_data[0] for ch in active)
+        x_hi = max(ch.time_data[-1] for ch in active)
+        if x_hi > x_lo:
+            c.set_xlim(x_lo, x_hi, index=0)
+            c.set_xlim(x_lo, x_hi, index=1)
         c.end()
 
 
