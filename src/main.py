@@ -2679,8 +2679,8 @@ class MainWindow(FluentWindow):
         # 自定义控件（QSS 背景、文字色、图表、导航图标）在此统一刷新
         from qfluentwidgets import qconfig
         qconfig.themeChanged.connect(self._on_fluent_theme_changed)
-        # 换肤/换字体导致库重套内容区样式时，由 eventFilter 监听 StyleChange 补回
-        # 去边框规则（见 _flatten_content_frame），这里无需再额外连接信号。
+        # 换肤/换字体导致库重套内容区样式时，由 _ContentStyleWatcher 监听
+        # StyleChange 补回去边框规则（见 _flatten_content_frame），无需再连接信号。
         # 不再调用 apply_modern_style()：该方法强制浅色，既会覆盖启动时
         # restore_app_theme() 恢复的主题，其内部 apply_theme 已随主题重写移除
 
@@ -2847,7 +2847,11 @@ class MainWindow(FluentWindow):
         sw = getattr(self, 'stackedWidget', None)
         if sw is None:
             return
-        qss = sw.styleSheet()
+        try:
+            qss = sw.styleSheet()
+        except RuntimeError:
+            # 窗口已销毁（退出/重建）：延迟回调晚于 C++ 对象析构，直接放弃
+            return
         if '/* flat-content */' in qss:
             return
         sw.setStyleSheet(qss + self._FLAT_CONTENT_QSS)
