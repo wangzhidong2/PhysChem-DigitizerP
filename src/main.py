@@ -103,6 +103,8 @@ from core_ui import (
 )
 # 模块扫描 / 内核加载 / 插件加载
 from module_loader import scan_modules, load_plugins
+# 终端命令行控制台（纯标准库）：GUI 从终端启动时可直接敲命令，见 cli.py
+import cli as cli_console
 
 log = get_logger("main")
 
@@ -3269,6 +3271,44 @@ def _install_qt_warning_filter():
     state["prev"] = qInstallMessageHandler(handler)
 
 
+def _cli_enabled(argv):
+    """GUI 进程里是否开启终端命令控制台（见 cli.py）。
+
+    优先级：--no-cli > --cli > 环境变量 PCD_INTERACTIVE > 自动判断。
+
+    自动判断服务「从终端 python src/main.py 启动」这个常用场景：stdin 是终端
+    就开；双击启动或打包成窗口程序（sys.stdin 为 None）时自动跳过，
+    默认行为与以前完全一致。
+    """
+    args = [str(a).lower() for a in argv[1:]]
+    if '--no-cli' in args:
+        return False
+    if '--cli' in args:
+        return True
+    env = os.environ.get('PCD_INTERACTIVE', '').strip().lower()
+    if env in ('0', 'false', 'no', 'off'):
+        return False
+    if env in ('1', 'true', 'yes', 'on'):
+        return True
+    if sys.stdin is None:
+        return False
+    try:
+        return bool(sys.stdin.isatty())
+    except Exception:
+        return False
+
+
+def _attach_cli(window):
+    """起终端命令控制台线程；失败只记日志，不影响界面。"""
+    try:
+        cli_console.attach_console(
+            window.kernel_registry,
+            plugin=getattr(window, 'data_plugin', None),
+            port=app_cfg.serverPort.value)
+    except Exception as e:
+        log.warning("终端命令行启动失败: %s", e)
+
+
 def main():
     _set_windows_appusermodelid()
     _install_qt_warning_filter()
@@ -3321,6 +3361,10 @@ def main():
         window.showMaximized()
     else:
         window.show()
+    # 终端命令行：GUI 模式下也能用 CLI 操作同一份内核状态（见 cli.py）。
+    # 须在建窗口之后——registry / 数据接口插件都在 MainWindow.init_ui 里创建。
+    if _cli_enabled(sys.argv):
+        _attach_cli(window)
     sys.exit(app.exec())
 
 

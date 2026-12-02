@@ -296,6 +296,7 @@ PhysChem-DigitizerP/
     │   ├── qframelesswindow-LICENSE.txt    # LGPLv3 原文
     │   └── darkdetect-LICENSE.txt          # BSD-3 原文
     ├── test_serial.py          # 串口连接测试工具
+    ├── cli.py                  # 终端命令行控制台（GUI / 无头都能用，见 6.12）
     ├── sensor_config.json      # 传感器校准配置（运行时自动生成，.gitignore）
     ├── app_config.json         # 应用配置（主题/字体/引擎/置顶/日志等，运行时生成，.gitignore）
     ├── logs.json               # 运行日志（JSON Lines，默认开启记录，.gitignore）
@@ -463,7 +464,7 @@ pip install flask        # 无头模式下 flask 是必需依赖（不再是可�
 ```bash
 python src/headless.py        # 直接跑无头入口
 python src/main.py headless   # 给主程序加 headless 参数，会在导入 Qt 之前分流到无头
-python src/start.py           # 交互式启动器：菜单选 1) GUI 或 2) 无头
+python src/start.py           # 交互式启动器：菜单选 1) GUI / 2) 无头 / 3) 命令行
 python src/start.py headless  # 启动器带参数，跳过菜单直接进无头
 python src/start.py gui       # 同理直接进 GUI
 ```
@@ -714,6 +715,63 @@ PCD_MCP_TRANSPORT=streamable-http PCD_MCP_PORT=8766 python src/flaskserver/mcp_s
 > Windows 路径在 YAML 里直接用正斜杠（Python 完全接受，避免反斜杠转义问题）；`command` 写装了 `mcp>=2.3` 的 Python 绝对路径，避开 Microsoft Store 的假 `python`。连本机时 `env` 里不用写 `PCD_TOKEN`（回环免密钥）；指到另一台电脑时再补 `PCD_TOKEN: <局域网密钥>`。凭据建议用 DSH 的 Loader `!!js` 引用，别把密钥硬写进 bundle。
 
 完整的端点清单、curl 示例、工具说明见 [src/flaskserver/README.md](src/flaskserver/README.md)。
+
+### 6.12.命令行控制（GUI 也能用 CLI）
+
+除了点界面，也可以直接在终端敲命令。几种进入方式操作的都是**同一份内核状态**——终端里改的参数、启停的采集，桌面端和网页端立刻同步（反过来也一样）。
+
+| 场景 | 命令 |
+|---|---|
+| 另开一个终端，操作正在运行的 GUI | `python src/cli.py` |
+| 只要一条命令，执行完就退出 | `python src/cli.py modules` |
+| GUI 从终端启动时，同一个终端里直接敲 | `python src/main.py --cli` |
+| 不连服务，本进程直连内核（无 GUI、无 flask，会独占串口） | `python src/cli.py --local modules` |
+| 用启动器菜单（3 号） | `python src/start.py cli` |
+
+> GUI 模式**默认就会带上命令行**：只要你是从终端 `python src/main.py` 启动的（stdin 是终端），
+> 窗口出来后终端里就能直接敲 `modules`、`collect ...`。双击启动或打包成窗口程序时不会启用，
+> 需要时加 `--cli` 强制打开；不想要就加 `--no-cli`（或设环境变量 `PCD_INTERACTIVE=0`）。
+
+常用命令（`help` 看全量）：
+
+```
+status                               后端与服务状态（地址 / 模块数 / 鉴权 / 串口占用）
+modules                              模块列表（key / 名称 / 连接 / 采集 / 点数）
+info <key>                           模块详情（通道、参数、最新读数）
+actions <key>                        该模块支持的动作
+collect <key> <start|stop|toggle>    启停/切换采集
+clear <key>                          清空已采集的数据
+interval <key> <ms>                  设置采样间隔（全部通道）
+connect / disconnect <key> [通道id]  连接 / 断开（省略通道 id = 全部通道）
+params <key> [键=值 ...]             读参数 / 写参数（如 params ph_sensor unit=mV）
+reading <key>                        最新读数 + 最近 50 点的均值/极值
+series <key> [点数]                  最近 N 个数据点
+csv <key> [文件路径]                 导出 CSV（默认当前目录）
+lan on|off|status                    局域网访问开关（会重新绑定监听地址）
+token [regen]                        密钥状态 / 重生局域网密钥
+open                                 浏览器打开仪表盘
+quit                                 退出命令行（不会关窗口）
+```
+
+无硬件时用模拟器跑通整条链路：
+
+```bash
+python src/cli.py modules                      # 先拿到 key，如 temperature_sensor
+python src/cli.py connect temperature_sensor   # 按当前模式连接（默认模拟器）
+python src/cli.py collect temperature_sensor start
+python src/cli.py reading temperature_sensor
+python src/cli.py csv temperature_sensor out.csv
+```
+
+要点：
+
+- **默认后端是 `http`**：连 `http://127.0.0.1:8765`（桌面端启动时自动开启的数据接口）。
+  端口改过就 `--port <端口>`，或直接 `--url http://IP:端口`。
+- **本机回环免密钥**；只有指到另一台电脑的局域网地址时才需要 `--token <密钥>`（或环境变量 `PCD_TOKEN`）。
+- **`--local` 直连内核**：不需要 GUI / flask，但会**独占串口**，别和桌面端同时连同一台设备。
+- 命令行的 `quit` 只退出命令行本身，桌面端窗口与采集不受影响。
+- 一次性命令的退出码：成功 `0`、失败 `1`，可直接写进脚本判断。
+- 命令行不依赖 `core_ui`，因此**不会碰任何 Qt 控件**：全部走 `core.KernelRegistry`（进程内）或 REST 接口（跨进程）。
 
 ## 7.故障排除
 

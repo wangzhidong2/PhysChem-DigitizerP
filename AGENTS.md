@@ -22,18 +22,24 @@ core.py         公共内核：日志、sensor_config、串口/模拟器传输�
 core_ui.py      公共 UI：AppConfig、主题/字体/样式、ChartPanel、通用控件/对话框、
                 ChannelPanelMixin（多通道连接卡公共实现）
 module_loader.py 模块与插件扫描加载（不含 UI）
+cli.py          终端命令行：HTTP 客户端 + 进程内控制台，纯标准库（见 README 6.12）
 ```
 
 依赖方向固定：
 
-- `main.py` → `core_ui.py` / `core.py` / `module_loader.py`
+- `main.py` → `core_ui.py` / `core.py` / `module_loader.py` / `cli.py`
 - `core_ui.py` → `core.py`
 - `module_loader.py` → `core.py`
+- `cli.py` → `core.py`（仅 `--local` 与 GUI 进程内控制台）；跨进程时只走 flaskserver 的 REST 接口
 - 传感器 View → `core.py`（内核 API）+ `core_ui.py`（UI API）
 - 传感器 `_kernel*.py` → **只允许** `core.py`，禁止 `core_ui` / PySide6 / qfluentwidgets
 - Flask / MCP / CLI → `core.KernelRegistry` → `SensorKernel`，**禁止**访问 QWidget 或通过 `mode_combo` / `port_combo` 反射
 
 `core.py` 必须保持纯 Python：不得 import PySide6、qfluentwidgets；日志开关和配置持久化开关由 `core_ui` 注入。
+
+`cli.py` 同样必须保持纯标准库：不得 import PySide6 / qfluentwidgets / core_ui / flask，
+命令一律经 `core.KernelRegistry` 或 REST 接口执行；新增 CLI 命令只需在 `Console` 上加一个
+`cmd_xxx` 方法并登记到 `_COMMANDS`，不要在里面直接操作 QWidget。
 
 ## 2. 新增传感器模块
 **不改 `./src/main.py`**，只需两步：
