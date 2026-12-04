@@ -24,15 +24,12 @@ import os
 import importlib.util
 from datetime import datetime
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QScrollArea,
+    QWidget, QVBoxLayout, QHBoxLayout,
 )
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
 from qfluentwidgets import (
-    PushButton, ComboBox, TitleLabel,
+    PushButton, ComboBox,
     BodyLabel, CaptionLabel, FluentIcon as FIF,
 )
-import numpy as np
 
 # 从公共模块导入共享代码
 import sys as _sys, os as _os
@@ -53,8 +50,6 @@ from core_ui import (
     card_style,
     FluentCard,
     DoubleSpinBox,
-    scroll_area_style,
-    page_bg_style,
 )
 
 log = get_logger("temperature_sensor")
@@ -112,25 +107,18 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
     # ------------------------------------------------------------------
 
     def init_ui(self):
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        """双栏布局：左栏调参数/看数据，右栏图表铺满（骨架由公共层提供）。
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet(scroll_area_style())
+        骨架（可拖动分栏、设置/数据切换、实时数据卡、数据记录卡、拟合卡、
+        图表控制区、刷新定时器）由公共层
+        ``ChannelPanelMixin._build_two_column_page`` 提供；本模块只负责
+        「设置」页里的卡片。
+        """
+        self._build_two_column_page(
+            "温度传感器", n_plots=1, chart_title="温度-时间曲线")
 
-        content = QWidget()
-        content.setStyleSheet(page_bg_style())
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(16)
-
-        # 页面标题：用 TitleLabel 自动适配主题
-        title = TitleLabel("温度传感器")
-        layout.addWidget(title)
-
+    def _build_settings_cards(self, layout):
+        """左栏「设置」页：连接控制 + 温度偏移校准。"""
         # ========== 卡片1：连接控制（可折叠，多路子卡布局） ==========
         self._build_conn_card(
             layout,
@@ -140,14 +128,22 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
             "（DS18B20 为单探头固件，多路 = 多个 ESP32）")
 
         # ========== 卡片2：温度偏移（单点校准，按连接独立） ==========
-        card_cal_content = QWidget()
-        card_cal_content.setObjectName("card")
-        card_cal_content.setStyleSheet(card_style())
-        cal_card_layout = QVBoxLayout(card_cal_content)
+        layout.addWidget(self._build_cal_card())
+
+    def _build_cal_card(self):
+        """温度偏移校准卡：窄栏里状态行/输入行各自成行，长文案换行不裁切。"""
+        content = QWidget()
+        content.setObjectName("card")
+        content.setStyleSheet(card_style())
+        cal_card_layout = QVBoxLayout(content)
         cal_card_layout.setContentsMargins(20, 4, 20, 16)
         cal_card_layout.setSpacing(12)
 
         self.cal_status_label = BodyLabel("当前偏移: --")
+        self._cal_status_text = "当前偏移: --"   # 缓存文案，避免重复设文本与重算高度
+        # 窄栏里文案（偏移 | 传感器读数 | 校准后）会超宽，必须换行；
+        # 换行后卡片高度由 _update_cal_status_text 里 refresh_height 重算
+        self.cal_status_label.setWordWrap(True)
         cal_card_layout.addWidget(self.cal_status_label)
 
         offset_row = QHBoxLayout()
@@ -158,7 +154,11 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
         self.offset_spin.setDecimals(2)
         self.offset_spin.setSingleStep(0.1)
         self.offset_spin.setSuffix(" ℃")
-        self.offset_spin.setMinimumWidth(150)
+        # 窄栏里按内容给固定宽度（不拉满整行）：文字区 ≈ 最长内容 "-10.00 ℃" 的
+        # 像素宽度，控件宽 ≈ 文字区 + 78（箭头与后缀预留）
+        _fm = self.offset_spin.fontMetrics()
+        self.offset_spin.setFixedWidth(
+            max(150, _fm.horizontalAdvance("-10.00 ℃") + 78))
         self.offset_spin.setToolTip(
             "显示值 = 传感器读数 + 温度偏移。\n"
             "冰水单点校准：把探头放入冰水混合物（0℃），待读数稳定后，\n"
@@ -175,9 +175,11 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
 
         self.cal_hint = CaptionLabel(
             "冰水混合物 0℃ 单点校准：偏移 = 0 − 当前读数；已采集曲线会同步平移")
+        # 窄栏里这句话比卡片内宽长，必须换行
+        self.cal_hint.setWordWrap(True)
         cal_card_layout.addWidget(self.cal_hint)
 
-        card_cal = FluentCard("温度偏移校准", card_cal_content,
+        card_cal = FluentCard("温度偏移校准", content,
                               expanded=True, icon=FIF.EDIT)
         self.card_cal = card_cal
         # header 右侧：「当前连接」下拉——偏移按路独立，切换后显示所选路
@@ -188,46 +190,11 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
         self._active_channel_combo.currentIndexChanged.connect(
             self._on_active_channel_changed)
         card_cal.add_header_widget(self._active_channel_combo)
-
-        # ========== 卡片3：实时数据（可折叠，每路一行同屏） ==========
-        self._build_data_card(stats_text="统计信息: 暂无数据")
-
-        # 隐藏摘要标签：**不加入可见布局**——多路时单一汇总位会被各路
-        # 数据轮流抢占，可见区只保留每路一行的实时明细。
-        # 它的唯一职责是全屏浮动面板折叠态摘要（FloatingDataPanel 依赖
-        # .text() 读文本，不 reparent 不要求可见），内容 = 最新活动一路。
-        self.current_temp_label = BodyLabel("温度: --.-- ℃")
-        self.current_temp_label.setFont(QFont("Cascadia Code", 14, QFont.Weight.Bold))
-        self.current_temp_label.setStyleSheet("color: #0078d4;")
-        self.current_temp_label.setParent(self)
-        self.current_temp_label.hide()
-
-        # 温度偏移 + 实时数据 并排同一行
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(16)
-        cards_row.addWidget(card_cal, stretch=1, alignment=Qt.AlignmentFlag.AlignTop)
-        cards_row.addWidget(self.card_data, stretch=1, alignment=Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(cards_row)
-
-        # ========== 卡片4：温度-时间曲线（可全屏） ==========
-        self._build_chart_card(layout, "温度-时间曲线", self.current_temp_label)
-
-        # ========== 卡片5：操作按钮（可折叠） ==========
-        self._build_action_card(layout)
-        self._finish_page(layout, scroll, content, main_layout)
+        return card_cal
 
     # ============================================================
     # 多路连接管理：通道的增删 / 行控件 / 单路连接控制
     # ============================================================
-
-    def _refresh_summary_text(self):
-        """隐藏摘要标签取「最近一路有数据的通道」最新值（供全屏折叠摘要）。"""
-        for ch in reversed(self.channels):
-            if ch.temp_data:
-                self.current_temp_label.setText(
-                    f"{ch.name}: {ch.temp_data[-1]:.2f}℃")
-                return
-        self.current_temp_label.setText("温度: --.-- ℃")
 
     def _refresh_live_values(self):
         """按各通道最新数据刷新实时行（偏移/零点校准后立即生效，不等下一帧）。"""
@@ -240,7 +207,6 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
                       if ch.sensor_temp_data else ch.temp_data[-1])
             live['sensor_label'].setText(
                 f"{ch.name} 传感器读数: {sensor:.2f} ℃")
-        self._refresh_summary_text()
 
     # ------------------------------------------------------------------
     # 当前连接（温度偏移卡）
@@ -254,13 +220,23 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
         """只刷新偏移状态标签（实时采样时调用，不动输入框，避免打断用户输入）。"""
         ch = self._active_channel_obj()
         if ch is None:
-            self.cal_status_label.setText("当前偏移: --")
+            self._set_cal_status_text("当前偏移: --")
             return
         text = f"{ch.name}: 偏移 {ch.offset_c:+.2f} ℃"
         if ch.sensor_temp_data and ch.temp_data:
             text += (f" | 传感器读数 {ch.sensor_temp_data[-1]:.2f} ℃"
                      f" | 校准后 {ch.temp_data[-1]:.2f} ℃")
+        self._set_cal_status_text(text)
+
+    def _set_cal_status_text(self, text):
+        """写状态标签；换行行数可能变化，同步重算卡片高度（否则底部被裁切）。"""
+        if text == getattr(self, '_cal_status_text', None):
+            return
+        self._cal_status_text = text
         self.cal_status_label.setText(text)
+        card = getattr(self, 'card_cal', None)
+        if card is not None:
+            card.refresh_height()
 
     def _refresh_cal_text(self):
         """刷新偏移状态标签与输入框（作用于「当前连接」所选路）。"""
@@ -305,25 +281,21 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
         log.info("开始采集（已连接 %d 路）",
                  sum(1 for ch in self.channels
                      if getattr(ch, 'connected', False)))
-        self.current_temp_label.setText("温度: 采集中...")
         for ch in self.channels:
             live = self._live_rows.get(ch.id)
             if live:
                 live['temp_label'].setText("采集中...")
                 live['sensor_label'].setText(f"{ch.name} 传感器读数: 采集中...")
+        # 开始采集后自动切到「数据」页（左栏），不用再手点
+        self._switch_mode('live')
 
     def _apply_stopped_ui(self):
-        """采集已停止：刷新按钮与汇总标签。"""
+        """采集已停止：刷新按钮与保存可用性。"""
         self._collecting = False
         self._refresh_collect_btn()
         total = sum(len(ch.temp_data) for ch in self.channels)
         self.save_btn.setEnabled(total > 0)
         log.info("停止采集，共 %d 个数据点", total)
-        if total > 0:
-            main = max((ch for ch in self.channels if ch.temp_data),
-                       key=lambda c: len(c.temp_data))
-            avg = np.mean(main.temp_data)
-            self.current_temp_label.setText(f"{main.name} 均值: {avg:.2f}℃")
 
     # ------------------------------------------------------------------
     # 内核事件 → UI（QTimer 在 GUI 线程消费，避免后台线程直接碰 QWidget）
@@ -344,7 +316,6 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
                 if raw is not None:
                     live['sensor_label'].setText(f"{ch.name} 传感器读数: {raw:.2f} ℃")
             if value is not None:
-                self.current_temp_label.setText(f"{ch.name}: {value:.2f}℃")
                 self._update_cal_status_text()
             return
 
@@ -377,7 +348,6 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
                 else:
                     live['temp_label'].setText("--.-- ℃")
                     live['sensor_label'].setText(f"{ch.name} 传感器读数: 已断开")
-            self._refresh_summary_text()
             self._update_cal_status_text()
             self._set_collect_enabled(self.kernel.connected_any())
             return
@@ -477,7 +447,6 @@ class TemperatureSensorWidget(ChannelPanelMixin, QWidget):
             if live:
                 live['temp_label'].setText("--.-- ℃")
                 live['sensor_label'].setText(f"{ch.name} 传感器读数: ---- ℃")
-        self.current_temp_label.setText("温度: --.-- ℃")
         self.chart.clear_chart()
         self.save_btn.setEnabled(False)
         self._refresh_cal_text()

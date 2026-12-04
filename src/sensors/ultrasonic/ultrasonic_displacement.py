@@ -22,16 +22,7 @@
 import os
 import importlib.util
 from datetime import datetime
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QScrollArea,
-)
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
-from qfluentwidgets import (
-    TitleLabel,
-    BodyLabel,
-)
-import numpy as np
+from PySide6.QtWidgets import QWidget
 
 # 从公共模块导入共享代码
 import sys as _sys, os as _os
@@ -49,8 +40,6 @@ from core_ui import (
     ChannelPanelMixin,
     sync_kernel_channels,
     fluent_message_box,
-    scroll_area_style,
-    page_bg_style,
 )
 
 log = get_logger("ultrasonic_displacement")
@@ -80,10 +69,6 @@ AI_SYSTEM_PROMPT = (
 # 颜色下拉中「自定义…」项的 userData 标记（选中后弹 Fluent 取色对话框）
 
 
-
-
-
-
 class UltrasonicWidget(ChannelPanelMixin, QWidget):
     """超声波位移模块界面（多路连接）"""
 
@@ -111,103 +96,35 @@ class UltrasonicWidget(ChannelPanelMixin, QWidget):
         return mod.DisplacementKernel()
 
     # ------------------------------------------------------------------
-    # 配置（委托内核）
+    # 页面骨架：双栏（左：设置/数据 切换 + 独立滚动，右：图表铺满）
     # ------------------------------------------------------------------
 
-
     def init_ui(self):
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        """双栏布局：左栏调参数/看数据，右栏图表铺满。
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet(scroll_area_style())
+        骨架（可拖动分栏、设置/数据切换、实时数据卡、数据记录卡、拟合卡、
+        图表控制区、刷新定时器）由公共层
+        ``ChannelPanelMixin._build_two_column_page`` 提供；本模块只负责
+        「设置」页里的卡片。
+        """
+        self._build_two_column_page("超声波位移", n_plots=1,
+                                    chart_title="距离-时间曲线")
 
-        content = QWidget()
-        content.setStyleSheet(page_bg_style())
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(16)
-
-        # 页面标题：用 TitleLabel 自动适配主题
-        title = TitleLabel("超声波位移")
-        layout.addWidget(title)
-
-        # ========== 卡片1：连接控制（可折叠，多路子卡布局） ==========
+    def _build_settings_cards(self, layout):
+        """左栏「设置」页：只有连接控制卡（本模块没有参数卡）。"""
+        # ========== 卡片1：连接控制（多路子卡，窄栏两行排布） ==========
         self._build_conn_card(
             layout,
             "增加一路 HC-SR04 连接：\n"
             "每路可单独选择「有线串口 / 模拟器」，单独连接/断开，\n"
             "单独换曲线颜色；多路距离数据叠加画在同一张图上\n"
             "（超声波为单通道固件，多路 = 多个 ESP32）")
-
-        # ========== 卡片2：实时数据（可折叠，每路一行同屏） ==========
-        self._build_data_card()
-        layout.addWidget(self.card_data)
-
-        # 隐藏摘要标签：**不加入可见布局**——多路时单一汇总位会被各路
-        # 数据轮流抢占，可见区只保留每路一行的实时明细。
-        # 它的唯一职责是全屏浮动面板折叠态摘要（FloatingDataPanel 依赖
-        # .text() 读文本，不 reparent 不要求可见），内容 = 最新活动一路。
-        self.current_data_label = BodyLabel("等待连接...")
-        self.current_data_label.setFont(QFont("Cascadia Code", 14, QFont.Weight.Bold))
-        self.current_data_label.setStyleSheet("color: #444444;")
-        self.current_data_label.setParent(self)
-        self.current_data_label.hide()
-
-        # ========== 卡片3：图表 + 数据记录（可折叠） ==========
-        self._build_chart_card(layout, "距离-时间曲线", self.current_data_label)
-
-        # ========== 卡片4：操作按钮（可折叠） ==========
-        self._build_action_card(layout)
-        self._finish_page(layout, scroll, content, main_layout)
+        # 距离换算（回波 µs → cm）由固件完成，本模块没有模块级参数，
+        # 所以「设置」页只有这一张卡；左栏偏空是正常的。
 
     # ============================================================
-    # 多路连接管理：通道的增删 / 行控件 / 单路连接控制
+    # 采集状态回调（开始 / 停止 / 清空）与内核事件处理
     # ============================================================
-
-
-
-
-
-
-
-
-    def _refresh_summary_text(self):
-        """隐藏摘要标签取「最近一路有数据的通道」最新值（供全屏折叠摘要）。"""
-        for ch in reversed(self.channels):
-            if ch.data_points:
-                self.current_data_label.setText(
-                    f"{ch.name}: {ch.data_points[-1]:.2f}cm")
-                return
-        self.current_data_label.setText("等待连接...")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     def _apply_started_ui(self):
         """采集已开始：清空上一轮显示并切到采集状态。"""
@@ -218,21 +135,20 @@ class UltrasonicWidget(ChannelPanelMixin, QWidget):
         log.info("开始采集（已连接 %d 路）",
                  sum(1 for ch in self.channels
                      if getattr(ch, 'connected', False)))
-        self.current_data_label.setText("采集进行中...")
         for ch in self.channels:
             live = self._live_rows.get(ch.id)
             if live:
                 live['echo_label'].setText(f"{ch.name} 回波: 采集中...")
-
+        # 开始采集后自动切到「数据」页（左栏），不用再手点
+        self._switch_mode('live')
 
     def _apply_stopped_ui(self):
-        """采集已停止：刷新按钮与汇总标签。"""
+        """采集已停止：刷新按钮与保存可用性。"""
         self._collecting = False
         self._refresh_collect_btn()
         total = sum(len(ch.data_points) for ch in self.channels)
         self.save_btn.setEnabled(total > 0)
         log.info("停止采集，共 %d 个数据点", total)
-        self.current_data_label.setText("采集已停止")
 
     # ------------------------------------------------------------------
     # 内核事件 → UI（QTimer 在 GUI 线程消费，避免后台线程直接碰 QWidget）
@@ -252,8 +168,6 @@ class UltrasonicWidget(ChannelPanelMixin, QWidget):
                 live['dist_label'].setText(f"{value:.2f} cm")
                 live['echo_label'].setText(
                     f"{ch.name} 回波: {int(raw)}µs")
-            if value is not None:
-                self.current_data_label.setText(f"{ch.name}: {value:.2f}cm")
             return
 
         if kind == EVENT_SAMPLE_RECORDED and ch is not None:
@@ -284,7 +198,6 @@ class UltrasonicWidget(ChannelPanelMixin, QWidget):
                 else:
                     live['dist_label'].setText("--.-- cm")
                     live['echo_label'].setText(f"{ch.name} 回波: 已断开")
-            self._refresh_summary_text()
             self._set_collect_enabled(self.kernel.connected_any())
             return
 
@@ -365,9 +278,6 @@ class UltrasonicWidget(ChannelPanelMixin, QWidget):
                            max(dist_maxs) + 0.1 * distance_range)
         c.end()
 
-
-
-
     def _apply_cleared_ui(self):
         """数据已清空：重置本模块的数据展示控件。"""
         # 内核 clear 不清采集状态；按钮跟随内核，避免显示与实际相反
@@ -380,18 +290,10 @@ class UltrasonicWidget(ChannelPanelMixin, QWidget):
             if live:
                 live['dist_label'].setText("--.-- cm")
                 live['echo_label'].setText(f"{ch.name} 回波: ---- µs")
-        self.current_data_label.setText("等待数据...")
         self.chart.clear_chart()
         self.save_btn.setEnabled(False)
 
-
-
-
-
-
-
-
-
+    # ---------------- 公共多通道层的模块差异钩子 ----------------
     def _live_row_spec(self, ch):
         return {'big_key': 'dist_label', 'big_text': '--.-- cm',
                 'secondary': [('echo_label', f'{ch.name} 回波: ---- µs')]}

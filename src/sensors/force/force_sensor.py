@@ -23,19 +23,17 @@ import importlib.util
 from datetime import datetime
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout,
-    QScrollArea, QDialog,
+    QDialog,
 )
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt, QTimer
 from qfluentwidgets import (
-    PushButton, ComboBox, TitleLabel,
+    PushButton, ComboBox,
     BodyLabel, CaptionLabel, FluentIcon as FIF, MessageBoxBase,
     SubtitleLabel,
 )
 # 数字框必须用 core_ui 的修复版：库原生 SpinBox 的文字区未加入布局，
 # 宽度恒为 1px，表现为「只有上下箭头、看不到数字」
 from core_ui import DoubleSpinBox
-import numpy as np
 
 # 从公共模块导入共享代码
 import sys as _sys, os as _os
@@ -55,8 +53,6 @@ from core_ui import (
     fluent_message_box,
     card_style,
     FluentCard,
-    scroll_area_style,
-    page_bg_style,
 )
 
 log = get_logger("force_sensor")
@@ -192,49 +188,50 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
         return self.kernel.main_channel()
 
     def init_ui(self):
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        """双栏布局：左栏调参数/看数据，右栏图表铺满（骨架由公共层提供）。"""
+        # 实时数据卡内的单位说明行（_live_extra_rows 返回它）：骨架先建左栏、
+        # 左栏先建「设置」页再建「数据」页，所以必须在这里先创建好
+        self.current_unit_label = CaptionLabel(
+            f"单位: {self.UNIT_LABELS.get(self.current_unit, 'g')}（未校准则显示原始值）"
+        )
+        self._build_two_column_page("力", n_plots=1, chart_title="力-时间曲线")
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet(scroll_area_style())
-
-        content = QWidget()
-        content.setStyleSheet(page_bg_style())
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(16)
-
-        # 页面标题：用 TitleLabel 自动适配主题
-        title = TitleLabel("力")
-        layout.addWidget(title)
-
-        # ========== 卡片1：连接控制（可折叠，多路子卡布局） ==========
+    def _build_settings_cards(self, layout):
+        """左栏「设置」页：连接控制 + 校准与去皮。"""
+        # ========== 卡片1：连接控制（多路子卡，窄栏两行排布） ==========
         self._build_conn_card(
             layout,
             "增加一路 HX711 连接：\n"
             "每路可单独选择「有线串口 / 模拟器」，单独连接/断开，\n"
             "单独换曲线颜色；去皮与校准按路独立（不同传感器零点/灵敏度不同）")
 
-        # ========== 卡片2：校准与去皮（可折叠，按连接独立） ==========
-        card_cal_content = QWidget()
-        card_cal_content.setObjectName("card")
-        card_cal_content.setStyleSheet(card_style())
-        cal_card_layout = QVBoxLayout(card_cal_content)
-        cal_card_layout.setContentsMargins(20, 4, 20, 16)
-        cal_card_layout.setSpacing(12)
+        # ========== 卡片2：校准与去皮（按连接独立） ==========
+        layout.addWidget(self._build_cal_card())
 
+    def _live_extra_rows(self):
+        """实时数据卡内、统计行上方的额外说明行（显示单位提示）。"""
+        return [self.current_unit_label]
+
+    def _build_cal_card(self):
+        """校准与去皮卡：窄栏里状态标签换行、按钮各占一行，避免横向被裁切。"""
+        content = QWidget()
+        content.setObjectName("card")
+        content.setStyleSheet(card_style())
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(20, 4, 20, 16)
+        lay.setSpacing(12)
+
+        # 多路时状态文本很长（每路一段零点/比例），窄栏里必须换行
         self.cal_status_label = BodyLabel("")
+        self.cal_status_label.setWordWrap(True)
         self.update_cal_status_label()
-        cal_card_layout.addWidget(self.cal_status_label)
+        lay.addWidget(self.cal_status_label)
 
-        cal_btn_row = QHBoxLayout()
-        cal_btn_row.setSpacing(10)
-
+        # ---- 去皮 ----
         # 不设 QSS：保持 qfluentwidgets 原生按钮外观（浅色白底黑字/暗色深底白字，
         # 悬停与按下由 FluentStyle 自绘；自定义 QSS 会接管绘制、丢失原生交互反馈）
+        tare_row = QHBoxLayout()
+        tare_row.setSpacing(10)
         self.tare_btn = PushButton("去皮（TARE）")
         self.tare_btn.setFixedHeight(36)
         self.tare_btn.setToolTip("取最近 10 个采样点的平均值作为零点（offset），从测量值中扣除。\n"
@@ -243,19 +240,27 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
                                  "（各路零点独立；有线串口同时通知各路固件）。")
         self.tare_btn.clicked.connect(self.tare_now)
         self.tare_btn.setEnabled(False)
-        cal_btn_row.addWidget(self.tare_btn)
+        tare_row.addWidget(self.tare_btn)
+        tare_row.addStretch()
+        lay.addLayout(tare_row)
 
+        # ---- 两点标定 ----
+        # 标定进行中按钮文案会变长（「1. 力传感器 1 空载，点击记录零点」，
+        # 实测自然宽度 238~269px），与去皮按钮并排会超出约 360px 的窄栏内宽，
+        # 所以单独占一行
+        cal_row = QHBoxLayout()
+        cal_row.setSpacing(10)
         self.calibrate_btn = PushButton("校准（CALIBRATE）")
         self.calibrate_btn.setFixedHeight(36)
         self.calibrate_btn.setToolTip("两点标定：作用于「当前连接」下拉所选的一路\n"
                                       "（空载记录零点 → 放已知砝码记录 → 得出该路 scale）")
         self.calibrate_btn.clicked.connect(self.start_calibration)
         self.calibrate_btn.setEnabled(False)
-        cal_btn_row.addWidget(self.calibrate_btn)
+        cal_row.addWidget(self.calibrate_btn)
+        cal_row.addStretch()
+        lay.addLayout(cal_row)
 
-        cal_btn_row.addStretch()
-        cal_card_layout.addLayout(cal_btn_row)
-
+        # ---- 显示单位 ----
         unit_row = QHBoxLayout()
         unit_row.setSpacing(8)
         unit_row.addWidget(BodyLabel("显示单位:"))
@@ -268,9 +273,9 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
         unit_hint = CaptionLabel("g = 9.8 m/s²")
         unit_row.addWidget(unit_hint)
         unit_row.addStretch()
-        cal_card_layout.addLayout(unit_row)
+        lay.addLayout(unit_row)
 
-        card_cal = FluentCard("校准与去皮", card_cal_content, expanded=True, icon=FIF.EDIT)
+        card_cal = FluentCard("校准与去皮", content, expanded=True, icon=FIF.EDIT)
         self.card_cal = card_cal
         # header 右侧：「当前连接」下拉——去皮/校准状态与参数按路独立
         self._active_channel_combo = ComboBox()
@@ -280,37 +285,7 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
         self._active_channel_combo.currentIndexChanged.connect(
             self._on_active_channel_changed)
         card_cal.add_header_widget(self._active_channel_combo)
-
-        # ========== 卡片3：实时数据（可折叠，每路一行同屏） ==========
-        self.current_unit_label = CaptionLabel(
-            f"单位: {self.UNIT_LABELS.get(self.current_unit, 'g')}（未校准则显示原始值）"
-        )
-        self._build_data_card([self.current_unit_label],
-                              stats_text="统计信息：暂无数据")
-
-        # 隐藏摘要标签：**不加入可见布局**——多路时单一汇总位会被各路
-        # 数据轮流抢占，可见区只保留每路一行的实时明细。
-        # 它的唯一职责是全屏浮动面板折叠态摘要（FloatingDataPanel 依赖
-        # .text() 读文本，不 reparent 不要求可见），内容 = 最新活动一路。
-        self.current_force_label = BodyLabel("力/质量: --.-")
-        self.current_force_label.setFont(QFont("Cascadia Code", 14, QFont.Weight.Bold))
-        self.current_force_label.setStyleSheet("color: #1a1a1a;")
-        self.current_force_label.setParent(self)
-        self.current_force_label.hide()
-
-        # 校准与去皮 + 实时数据 并排同一行
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(16)
-        cards_row.addWidget(card_cal, stretch=1, alignment=Qt.AlignmentFlag.AlignTop)
-        cards_row.addWidget(self.card_data, stretch=1, alignment=Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(cards_row)
-
-        # ========== 卡片4：力-时间曲线（可全屏） ==========
-        self._build_chart_card(layout, "力-时间曲线", self.current_force_label)
-
-        # ========== 卡片5：操作按钮（可折叠） ==========
-        self._build_action_card(layout)
-        self._finish_page(layout, scroll, content, main_layout)
+        return card_cal
 
     def on_unit_changed(self, index):
         unit_list = ["g", "kg", "N"]
@@ -360,14 +335,6 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
         else:
             converted = self.kernel.display_value(ch, raw=ch.live_window[-1])
         return f"力/质量: {converted:.4f} {self.get_unit_str(ch)}"
-
-    def _refresh_summary_text(self):
-        """隐藏摘要标签取「最近一路有数据的通道」最新值（供全屏折叠摘要）。"""
-        for ch in reversed(self.channels):
-            if ch.force_data or ch.live_window:
-                self.current_force_label.setText(self._format_force_value(ch))
-                return
-        self.current_force_label.setText("力/质量: --.-")
 
 
 
@@ -423,15 +390,11 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
         self.update_cal_status_label()
         self.update_stats()
         self.update_chart()
-        # 逐路刷新实时行 + 汇总标签（去皮后显示值归零）
+        # 逐路刷新实时行（去皮后显示值归零）
         for ch in self.channels:
             live = self._live_rows.get(ch.id)
             if live and ch.force_data:
                 live['force_label'].setText(self._format_force_value(ch))
-        self._refresh_summary_text()
-        notified = res.get('firmware') or []
-        live_note = "（已通知固件: " + "、".join(notified) + "）" if notified else ""
-        self.current_force_label.setText(f"力/质量: 去皮完成{live_note}")
 
     def update_cal_status_label(self):
         """刷新校准状态标签（多路时逐路显示零点与标定状态）"""
@@ -444,12 +407,31 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
         if not parts:
             self.cal_status_label.setText("校准状态: 暂无通道")
             self.cal_status_label.setStyleSheet("color: #555; font-weight: bold;")
+        else:
+            calibrated_any = any(ch.calibrated for ch in self.channels)
+            self.cal_status_label.setText("校准状态: " + "；".join(parts))
+            self.cal_status_label.setStyleSheet(
+                "color: #2e7d32; font-weight: bold;" if calibrated_any
+                else "color: #555; font-weight: bold;")
+        self._refresh_cal_card_height()
+
+    def _refresh_cal_card_height(self):
+        """状态文案换行后重算校准卡高度（FluentCard 构造时按 sizeHint 定高）。
+
+        窄栏里多路状态文本会折成多行，不重算就会被裁切；而换行后的真实高度
+        要到事件循环结算布局才准，所以下一拍再量一次（与电压模块同样处理）。
+        """
+        card = getattr(self, 'card_cal', None)
+        if card is None:
             return
-        calibrated_any = any(ch.calibrated for ch in self.channels)
-        self.cal_status_label.setText("校准状态: " + "；".join(parts))
-        self.cal_status_label.setStyleSheet(
-            "color: #2e7d32; font-weight: bold;" if calibrated_any
-            else "color: #555; font-weight: bold;")
+        card.refresh_height()
+        QTimer.singleShot(0, self._refresh_cal_card_height_deferred)
+
+    def _refresh_cal_card_height_deferred(self):
+        """事件循环结算布局后，再按真实换行高度收敛校准卡。"""
+        card = getattr(self, 'card_cal', None)
+        if card is not None:
+            card.refresh_height()
 
     def recompute_force_data(self):
         """零点变化后，按各通道已有 raw_data 重算 force_data"""
@@ -458,12 +440,11 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
         self.kernel.recompute_force_data()
         self.update_stats()
         self.update_chart()
-        # 逐路刷新实时行 + 汇总标签（去皮后显示值归零）
+        # 逐路刷新实时行（去皮后显示值归零）
         for ch in self.channels:
             live = self._live_rows.get(ch.id)
             if live and ch.force_data:
                 live['force_label'].setText(self._format_force_value(ch))
-        self._refresh_summary_text()
 
 
 
@@ -539,27 +520,21 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
                      if getattr(ch, 'connected', False)))
         self._refresh_collect_btn()
         self.save_btn.setEnabled(False)
-        self.current_force_label.setText("力/质量: 采集中...")
         for ch in self.channels:
             live = self._live_rows.get(ch.id)
             if live:
                 live['raw_label'].setText(f"{ch.name} ADC: 采集中...")
+        # 开始采集后自动切到「数据」页（左栏），不用再手点
+        self._switch_mode('live')
 
 
     def _apply_stopped_ui(self):
-        """采集已停止：刷新按钮与汇总标签。"""
+        """采集已停止：刷新按钮与保存可用性。"""
         self._collecting = False
         self._refresh_collect_btn()
         total = sum(len(ch.force_data) for ch in self.channels)
         self.save_btn.setEnabled(total > 0)
         log.info("停止采集，共 %d 个数据点", total)
-        if total > 0:
-            main = self._main_channel()
-            if main is not None and main.force_data:
-                converted = (self.convert_unit(np.mean(main.force_data))
-                             if main.calibrated else np.mean(main.force_data))
-                self.current_force_label.setText(
-                    f"{main.name} 均值: {converted:.4f} {self.get_unit_str(main)}")
 
     # ------------------------------------------------------------------
     # 内核事件 → UI（QTimer 在 GUI 线程消费，避免后台线程直接碰 QWidget）
@@ -583,8 +558,6 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
                 live['force_label'].setText(
                     f"力/质量: {display:.4f} {unit}")
                 live['raw_label'].setText(f"{ch.name} ADC: {int(raw)}")
-            self.current_force_label.setText(
-                f"{ch.name}: {display:.4f} {unit}")
             return
 
         if kind == EVENT_SAMPLE_RECORDED and ch is not None:
@@ -621,7 +594,6 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
                 else:
                     live['force_label'].setText("力/质量: --.-")
                     live['raw_label'].setText(f"{ch.name} ADC: 已断开")
-            self._refresh_summary_text()
             any_connected = self.kernel.connected_any()
             self._set_collect_enabled(any_connected)
             self.tare_btn.setEnabled(any_connected)
@@ -735,7 +707,6 @@ class ForceSensorWidget(ChannelPanelMixin, QWidget):
             if live:
                 live['force_label'].setText("力/质量: --.-")
                 live['raw_label'].setText(f"{ch.name} ADC: ------")
-        self.current_force_label.setText("力/质量: --.-")
         self.chart.clear_chart()
         self.save_btn.setEnabled(False)
 

@@ -22,19 +22,13 @@
 import os
 import importlib.util
 from datetime import datetime
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QScrollArea,
-)
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QWidget, QHBoxLayout
 from qfluentwidgets import (
-    TitleLabel,
     BodyLabel, CaptionLabel,
 )
 # 数字框必须用 core_ui 的修复版：库原生 SpinBox 的文字区未加入布局，
 # 宽度恒为 1px，表现为「只有上下箭头、看不到数字」
 from core_ui import SpinBox
-import numpy as np
 
 # 从公共模块导入共享代码
 import sys as _sys, os as _os
@@ -52,8 +46,6 @@ from core_ui import (
     ChannelPanelMixin,
     sync_kernel_channels,
     fluent_message_box,
-    scroll_area_style,
-    page_bg_style,
 )
 
 log = get_logger("ultrasonic_velocity")
@@ -81,10 +73,6 @@ AI_SYSTEM_PROMPT = (
 # 多路连接的默认曲线配色（按新建顺序轮换取未用色，界面上可单独改色）
 
 # 颜色下拉中「自定义…」项的 userData 标记（选中后弹 Fluent 取色对话框）
-
-
-
-
 
 
 class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
@@ -116,26 +104,25 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
         return mod.VelocityKernel()
 
     def init_ui(self):
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        """双栏布局：左栏调参数/看数据，右栏图表铺满。
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet(scroll_area_style())
+        骨架（可拖动分栏、「设置/数据」切换、实时数据卡、数据记录卡、拟合卡、
+        图表控制区、刷新定时器）由公共层
+        ``ChannelPanelMixin._build_two_column_page`` 提供；本模块只负责
+        「设置」页里的卡片与实时数据卡的额外统计行。
+        """
+        # 实时数据卡内的额外统计行：骨架建左栏时立即读取，须在页面骨架之前创建
+        self.velocity_stats_label = CaptionLabel("速度统计: 暂无数据")
+        # 窄栏里多路统计是一行长文本，必须换行显示，否则超出卡片右边框被裁切
+        self.velocity_stats_label.setWordWrap(True)
+        self._build_two_column_page("速度", n_plots=2, chart_title="速度-时间曲线")
+        # 速度统计由 velocity_stats_label（实时数据卡内）承载；公共层那条放在
+        # 卡片外的通用统计行本模块从不更新，隐藏掉避免一直显示「暂无数据」占位
+        self.stats_label.hide()
 
-        content = QWidget()
-        content.setStyleSheet(page_bg_style())
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(16)
-
-        # 页面标题：用 TitleLabel 自动适配主题
-        title = TitleLabel("速度")
-        layout.addWidget(title)
-
-        # ========== 卡片1：连接控制（可折叠，多路子卡布局） ==========
+    def _build_settings_cards(self, layout):
+        """左栏「设置」页：连接控制卡（采样窗口行挂在卡片内）。"""
+        # ========== 卡片1：连接控制（多路子卡，窄栏两行排布） ==========
         self._build_conn_card(
             layout,
             "增加一路 HC-SR04 连接：\n"
@@ -157,27 +144,9 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
         window_row.addStretch()
         self._conn_card_layout.addLayout(window_row)
 
-        # ========== 卡片2：实时数据（可折叠，每路一行同屏） ==========
-        self.velocity_stats_label = CaptionLabel("速度统计: 暂无数据")
-        self._build_data_card([self.velocity_stats_label])
-        layout.addWidget(self.card_data)
-
-        # 隐藏摘要标签：**不加入可见布局**——多路时单一汇总位会被各路
-        # 数据轮流抢占，可见区只保留每路一行的实时明细。
-        # 它的唯一职责是全屏浮动面板折叠态摘要（FloatingDataPanel 依赖
-        # .text() 读文本，不 reparent 不要求可见），内容 = 最新活动一路。
-        self.current_data_label = BodyLabel("当前数据: 等待连接...")
-        self.current_data_label.setFont(QFont("Cascadia Code", 14, QFont.Weight.Bold))
-        self.current_data_label.setStyleSheet("color: #1a1a1a;")
-        self.current_data_label.setParent(self)
-        self.current_data_label.hide()
-
-        # ========== 卡片3：速度-时间曲线（可全屏，双子图） ==========
-        self._build_chart_card(layout, "速度-时间曲线", self.current_data_label, n_plots=2)
-
-        # ========== 卡片4：操作按钮（可折叠） ==========
-        self._build_action_card(layout)
-        self._finish_page(layout, scroll, content, main_layout)
+    def _live_extra_rows(self):
+        """实时数据卡内、统计行上方的额外说明行：速度统计。"""
+        return [self.velocity_stats_label]
 
     def on_window_size_changed(self, value):
         """采样窗口（全部通道共用）交由内核保存。"""
@@ -194,54 +163,8 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
             spin.blockSignals(False)
 
     # ============================================================
-    # 多路连接管理：通道的增删 / 行控件 / 单路连接控制
+    # 采集状态 / 内核事件 / 图表
     # ============================================================
-
-
-
-
-
-
-
-
-    def _refresh_summary_text(self):
-        """隐藏摘要标签取「最近一路有数据的通道」最新值（供全屏折叠摘要）。"""
-        for ch in reversed(self.channels):
-            if ch.velocity_data:
-                self.current_data_label.setText(
-                    f"{ch.name}: {ch.velocity_data[-1]:.2f}cm/s")
-                return
-        for ch in reversed(self.channels):
-            if ch.distance_data:
-                self.current_data_label.setText(
-                    f"{ch.name}: {ch.distance_data[-1]:.2f}cm")
-                return
-        self.current_data_label.setText("当前数据: 等待连接...")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     def _apply_started_ui(self):
         """采集已开始：清空上一轮显示并切到采集状态。"""
@@ -252,22 +175,22 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
         log.info("开始采集（已连接 %d 路）",
                  sum(1 for ch in self.channels
                      if getattr(ch, 'connected', False)))
-        self.current_data_label.setText("当前数据: 采集进行中...")
         for ch in self.channels:
             live = self._live_rows.get(ch.id)
             if live:
                 live['echo_label'].setText(f"{ch.name} 回波: 采集中...")
+        # 开始采集后自动切到「数据」页（左栏），不用再手点
+        self._switch_mode('live')
 
 
     def _apply_stopped_ui(self):
-        """采集已停止：刷新按钮与汇总标签。"""
+        """采集已停止：刷新按钮与保存可用性。"""
         self._collecting = False
         self._refresh_collect_btn()
         total = sum(len(ch.distance_data) for ch in self.channels)
         self.save_btn.setEnabled(total > 0)
         log.info("停止采集，共 %d 个距离点 / %d 个速度点",
                  total, sum(len(ch.velocity_data) for ch in self.channels))
-        self.current_data_label.setText("当前数据: 采集已停止")
 
     # ------------------------------------------------------------------
     # 内核事件 → UI（QTimer 在 GUI 线程消费，避免后台线程直接碰 QWidget）
@@ -301,9 +224,6 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
                 if velocity is not None:
                     live['vel_label'].setText(f"{velocity:.2f} cm/s")
             if velocity is not None:
-                # 隐藏摘要标签记最新活动的一路（仅供全屏折叠态摘要读取）
-                self.current_data_label.setText(
-                    f"{ch.name}: {velocity:.2f}cm/s")
                 time_str = datetime.now().strftime("%H:%M:%S.%f")[:-3]
                 self.data_text.append(
                     f"{time_str} | {ch.name} | "
@@ -327,7 +247,6 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
                 else:
                     live['vel_label'].setText("--.-- cm/s")
                     live['echo_label'].setText(f"{ch.name} 回波: 已断开")
-            self._refresh_summary_text()
             self._set_collect_enabled(self.kernel.connected_any())
             return
 
@@ -366,8 +285,18 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
                 f"最大 {stats['max']:.2f}cm/s | "
                 f"最小 {stats['min']:.2f}cm/s")
         if parts:
-            self.velocity_stats_label.setText(
-                "速度统计: " + " ‖ ".join(parts))
+            text = "速度统计: " + " ‖ ".join(parts)
+            if text != self.velocity_stats_label.text():
+                self.velocity_stats_label.setText(text)
+                # 窄栏里统计文本换行会变高，卡片高度需按新内容重算，
+                # 否则底部被裁切。只在「换行后的行数真的变了」时才重算：
+                # 统计文本每来一个采样点就会变一次，逐点 refresh_height()
+                # 等于 10Hz 的布局抖动。
+                need = self.velocity_stats_label.heightForWidth(
+                    self.velocity_stats_label.width())
+                if need != getattr(self, '_stats_need_h', None):
+                    self._stats_need_h = need
+                    self.card_data.refresh_height()
 
     def update_chart(self):
         """更新速度图表（双子图：距离-时间 + 速度-时间，多路叠加）"""
@@ -412,8 +341,6 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
         c.end()
 
 
-
-
     def _apply_cleared_ui(self):
         """数据已清空：重置本模块的数据展示控件。"""
         # 内核 clear 不清采集状态；按钮跟随内核，避免显示与实际相反
@@ -421,22 +348,15 @@ class UltrasonicVelocityWidget(ChannelPanelMixin, QWidget):
         self._refresh_collect_btn()
         self.data_text.clear()
         self.velocity_stats_label.setText("速度统计: 暂无数据")
+        self.card_data.refresh_height()
         for ch in self.channels:
             live = self._live_rows.get(ch.id)
             if live:
                 live['vel_label'].setText("--.-- cm/s")
                 live['dist_label'].setText(f"{ch.name} 距离: ---- cm")
                 live['echo_label'].setText(f"{ch.name} 回波: ---- µs")
-        self.current_data_label.setText("当前数据: 等待数据...")
         self.chart.clear_chart()
         self.save_btn.setEnabled(False)
-
-
-
-
-
-
-
 
 
     def _live_row_spec(self, ch):

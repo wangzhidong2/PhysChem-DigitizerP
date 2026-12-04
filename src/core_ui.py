@@ -6387,8 +6387,11 @@ class ChannelPanelMixin:
 
         w1 = QWidget()
         if compact:
-            # 窄栏：两行 —— 「连接方式 / 串口 / 刷新」+「采样频率 / 连接」
-            # 连接方式只有两项，固定窄宽把位置让给串口下拉
+            # 窄栏两行：
+            #   行1 连接方式 / 串口（串口下拉吃掉剩余宽度）
+            #   行2 采样频率 / 刷新 / 连接
+            # 「刷新」原来在行1：加上它行1 最小宽约 418px，而 450px 左栏里
+            # 子卡内容区只有约 368px，会把刷新/连接按钮右缘切掉。
             mode_combo.setFixedWidth(100)
             col = QVBoxLayout(w1)
             col.setContentsMargins(0, 0, 0, 0)
@@ -6399,12 +6402,15 @@ class ChannelPanelMixin:
             row1.addWidget(mode_combo)
             row1.addWidget(port_label)
             row1.addWidget(port_combo, 1)
-            row1.addWidget(refresh_btn)
+            # 模拟器模式会隐藏串口控件，行尾留一个弹簧保证剩余控件仍左对齐
+            row1.addStretch(1)
             row2 = QHBoxLayout()
             row2.setSpacing(8)
             row2.addWidget(rate_label)
-            row2.addWidget(sample_rate_combo, 1)
+            row2.addWidget(sample_rate_combo)
+            row2.addWidget(refresh_btn)
             row2.addWidget(connect_btn)
+            row2.addStretch(1)
             col.addLayout(row1)
             col.addLayout(row2)
         else:
@@ -7011,7 +7017,8 @@ class ChannelPanelMixin:
         vl.setSpacing(12)
 
         # ========== 卡片：实时数据（每路一块，块间留白） ==========
-        self._build_data_card(list(self._live_extra_rows()))
+        self._build_data_card(list(self._live_extra_rows()),
+                              stats_text='统计信息: 暂无数据')
         self._live_layout.setSpacing(12)
         vl.addWidget(self.card_data)
 

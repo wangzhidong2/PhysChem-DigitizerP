@@ -613,7 +613,6 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
                     f"{self.format_voltage(ch.voltage_data[-1])} {self.current_unit}")
             else:
                 live['voltage_label'].setText(f"--.- {self.current_unit}")
-        self._refresh_summary_text()
 
     def _sync_module_settings(self):
         """把内核模块级设置（显示单位）同步回界面控件。
@@ -665,7 +664,6 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
             if live and ch.voltage_data:
                 live['voltage_label'].setText(
                     f"{self.format_voltage(ch.voltage_data[-1])} {self.current_unit}")
-        self._refresh_summary_text()
 
 
 
@@ -724,35 +722,6 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
     # ============================================================
     # 多路连接管理：通道的增删 / 行控件 / 单路连接控制
     # ============================================================
-
-
-
-
-
-
-
-
-    def _refresh_summary_text(self):
-        """摘要标签只为全屏浮动面板服务；本模块已取消全屏，走公共空实现。"""
-        return
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -845,7 +814,6 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
                     live['voltage_label'].setText(f"--.- {unit}")
                     live['raw_label'].setText(f"{ch.name} ADC: 已断开")
                     live['vadc_label'].setText(f"ADC端电压: --.- {unit}")
-            self._refresh_summary_text()
             self._set_collect_enabled(self.kernel.connected_any())
             self.tare_btn.setEnabled(self.kernel.connected_any())
             return

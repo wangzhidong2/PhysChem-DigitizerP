@@ -22,12 +22,11 @@ import os
 import importlib.util
 from datetime import datetime
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QScrollArea,
+    QWidget, QVBoxLayout, QHBoxLayout,
 )
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from qfluentwidgets import (
-    PushButton, ComboBox, TitleLabel,
+    PushButton, ComboBox,
     BodyLabel, FluentIcon as FIF,
 )
 # 数字框必须用 core_ui 的修复版：库原生 SpinBox 的文字区未加入布局，
@@ -52,8 +51,6 @@ from core_ui import (
     fluent_message_box,
     card_style,
     FluentCard,
-    scroll_area_style,
-    page_bg_style,
 )
 
 log = get_logger("current_sensor")
@@ -134,50 +131,53 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
 
 
     # ------------------------------------------------------------------
-    # UI 构建
+    # 页面骨架：双栏（左：设置/数据 切换 + 独立滚动，右：图表铺满）
     # ------------------------------------------------------------------
     def init_ui(self):
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        """双栏布局：左栏调参数/看数据，右栏图表铺满（骨架由公共层提供）。
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet(scroll_area_style())
+        骨架（可拖动分栏、设置/数据切换、实时数据卡、数据记录卡、拟合卡、
+        图表控制区、刷新定时器）由公共层
+        ``ChannelPanelMixin._build_two_column_page`` 提供；本模块只负责
+        「设置」页里的卡片。
+        """
+        self._build_two_column_page("电流", n_plots=1,
+                                    chart_title="电流-时间曲线")
 
-        content = QWidget()
-        content.setStyleSheet(page_bg_style())
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(16)
-
-        # 页面标题：用 TitleLabel 自动适配主题
-        title = TitleLabel("电流")
-        layout.addWidget(title)
-
-        # ========== 卡片1：连接控制（可折叠，多路子卡布局） ==========
+    def _build_settings_cards(self, layout):
+        """左栏「设置」页：连接控制 + ACS712 参数。"""
+        # ========== 卡片1：连接控制（多路子卡，窄栏排布） ==========
         self._build_conn_card(
             layout,
             "增加一路 ACS712 连接：\n"
             "每路可单独选择「有线串口 / 模拟器」，单独连接/断开，\n"
             "单独换曲线颜色与量程/零点参数；多路数据叠加画在同一张图上")
 
-        # ========== 卡片2：ACS712 参数（可折叠，按连接独立） ==========
+        # ========== 卡片2：ACS712 参数（按连接独立） ==========
+        layout.addWidget(self._build_acs_card())
+
+    def _build_acs_card(self):
+        """ACS712 参数卡：窄栏里每行只放一组控件，避免横向被裁切。
+
+        原单列布局把「量程/测量类型/ADC 位数」「VCC/零点/分压比」
+        「显示单位/零点状态/去皮」「AC RMS 窗口」各挤在一行横向
+        QHBoxLayout 里，450px 左栏放不下，这里全部拆成独立行竖排。
+        """
         card_acs_content = QWidget()
         card_acs_content.setObjectName("card")
         card_acs_content.setStyleSheet(card_style())
         acs_card_layout = QVBoxLayout(card_acs_content)
-        acs_card_layout.setContentsMargins(20, 4, 20, 16)
-        acs_card_layout.setSpacing(12)
+        # 卡片内边距由 FluentCard 的 body 提供，这里不再叠加一层
+        acs_card_layout.setContentsMargins(0, 0, 0, 0)
+        acs_card_layout.setSpacing(10)
 
         # 参数卡初始值取第 1 路（通道由内核恢复）
         src = self.kernel.adc_param_source(
             self.channels[0] if self.channels else None)
 
-        # 量程选择
+        # ---- 量程（原与「测量类型 / ADC 位数」挤在一行，现拆成独立行） ----
         range_row = QHBoxLayout()
-        range_row.setSpacing(10)
+        range_row.setSpacing(8)
         range_row.addWidget(BodyLabel("量程:"))
         self.range_combo = ComboBox()
         for key in ['5A', '20A', '30A']:
@@ -185,16 +185,27 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
         range_idx = {'5A': 0, '20A': 1, '30A': 2}.get(src['acs_range'], 0)
         self.range_combo.setCurrentIndex(range_idx)
         self.range_combo.currentIndexChanged.connect(self.on_range_changed)
+        # 下拉框保持自然宽度，不许 addWidget(x, 1) 拉满整行
         range_row.addWidget(self.range_combo)
+        range_row.addStretch()
+        acs_card_layout.addLayout(range_row)
 
-        range_row.addWidget(BodyLabel("测量类型:"))
+        # ---- 测量类型 ----
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
+        mode_row.addWidget(BodyLabel("测量类型:"))
         self.mode_type_combo = ComboBox()
         self.mode_type_combo.addItems(["直流 DC", "交流 AC"])
         self.mode_type_combo.setCurrentIndex(0 if self.current_mode == 'DC' else 1)
         self.mode_type_combo.currentIndexChanged.connect(self.on_current_mode_changed)
-        range_row.addWidget(self.mode_type_combo)
+        mode_row.addWidget(self.mode_type_combo)
+        mode_row.addStretch()
+        acs_card_layout.addLayout(mode_row)
 
-        range_row.addWidget(BodyLabel("ADC 位数:"))
+        # ---- ADC 位数 ----
+        bits_row = QHBoxLayout()
+        bits_row.setSpacing(8)
+        bits_row.addWidget(BodyLabel("ADC 位数:"))
         self.adc_bits_combo = ComboBox()
         self.adc_bits_combo.addItems([
             "8 位 (0-255)",
@@ -206,37 +217,42 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
         bits_map = {0: 8, 1: 10, 2: 12, 3: 14, 4: 16}
         self.adc_bits_combo.setCurrentIndex({v: k for k, v in bits_map.items()}.get(src['adc_bits'], 2))
         self.adc_bits_combo.currentIndexChanged.connect(self.on_adc_bits_changed)
-        range_row.addWidget(self.adc_bits_combo)
-        range_row.addStretch()
-        acs_card_layout.addLayout(range_row)
-
-        # 供电电压 + 零点电压 + 分压比
-        params_row = QHBoxLayout()
-        params_row.setSpacing(10)
+        bits_row.addWidget(self.adc_bits_combo)
+        bits_row.addStretch()
+        acs_card_layout.addLayout(bits_row)
 
         # 供电/分压解释文字（原为常显灰色小字，现改为悬停 tooltip 显示）
         params_hint_text = ("ACS712 输出最高约 4.5V，超出 ESP32 ADC 的 3.3V 量程，需在输出与 ADC 之间加分压电路\n"
                             "分压比 ≈ 5/3.3 ≈ 1.515（将 5V 映射到 3.3V）；电流 = (Vout − 零点电压) / 灵敏度\n"
                             "以上参数按连接独立：用右上角「当前连接」下拉切换后编辑所选路")
 
+        # ---- 供电 VCC（原与「零点电压 / 分压比」挤在一行，现拆成独立行） ----
+        vcc_row = QHBoxLayout()
+        vcc_row.setSpacing(8)
         vcc_label = BodyLabel("供电 VCC:")
         vcc_label.setToolTip(params_hint_text)
-        params_row.addWidget(vcc_label)
+        vcc_row.addWidget(vcc_label)
         self.vcc_spin = DoubleSpinBox()
         self.vcc_spin.setRange(4.5, 5.5)
         self.vcc_spin.setDecimals(2)
         self.vcc_spin.setSingleStep(0.1)
         self.vcc_spin.setValue(src['vcc'])
         self.vcc_spin.setSuffix(" V")
-        self.vcc_spin.setMinimumWidth(90)
         self.vcc_spin.setFixedHeight(32)
         self.vcc_spin.setToolTip(params_hint_text)
         self.vcc_spin.valueChanged.connect(self.on_vcc_changed)
-        params_row.addWidget(self.vcc_spin)
+        # 按内容给固定宽度（"5.50 V"）；不拉满整行
+        self.vcc_spin.setFixedWidth(160)
+        vcc_row.addWidget(self.vcc_spin)
+        vcc_row.addStretch()
+        acs_card_layout.addLayout(vcc_row)
 
+        # ---- 零点电压 ----
+        vquies_row = QHBoxLayout()
+        vquies_row.setSpacing(8)
         vquies_label = BodyLabel("零点电压:")
         vquies_label.setToolTip(params_hint_text)
-        params_row.addWidget(vquies_label)
+        vquies_row.addWidget(vquies_label)
         self.vquies_spin = DoubleSpinBox()
         self.vquies_spin.setRange(0.0, 5.5)
         self.vquies_spin.setDecimals(3)
@@ -247,48 +263,63 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
                                     "实际传感器有偏差，建议用“零点校准”按钮自动获取\n"
                                     "（多路连接时显示当前所选路的零点，编辑写入该路）\n\n"
                                     + params_hint_text)
-        self.vquies_spin.setMinimumWidth(100)
         self.vquies_spin.setFixedHeight(32)
         self.vquies_spin.valueChanged.connect(self.on_vquiescent_changed)
-        params_row.addWidget(self.vquies_spin)
+        self.vquies_spin.setFixedWidth(160)
+        vquies_row.addWidget(self.vquies_spin)
+        vquies_row.addStretch()
+        acs_card_layout.addLayout(vquies_row)
 
-        params_row.addWidget(BodyLabel("分压比 (R1+R2)/R2:"))
+        # ---- 分压比 ----
+        divider_row = QHBoxLayout()
+        divider_row.setSpacing(8)
+        divider_row.addWidget(BodyLabel("分压比 (R1+R2)/R2:"))
         self.divider_spin = DoubleSpinBox()
         self.divider_spin.setRange(1.0, 10.0)
         self.divider_spin.setDecimals(3)
         self.divider_spin.setSingleStep(0.01)
         self.divider_spin.setValue(src['divider_ratio'])
         self.divider_spin.setSuffix(" x")
-        self.divider_spin.setMinimumWidth(110)
         self.divider_spin.valueChanged.connect(self.on_divider_changed)
-        params_row.addWidget(self.divider_spin)
-        params_row.addStretch()
-        acs_card_layout.addLayout(params_row)
+        self.divider_spin.setFixedWidth(165)
+        divider_row.addWidget(self.divider_spin)
+        divider_row.addStretch()
+        acs_card_layout.addLayout(divider_row)
 
-        # 可测范围显示
+        # 可测范围显示（窄栏里文案较长，允许折行，避免右侧被裁切）
         self.actual_range_label = BodyLabel()
         self.actual_range_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         self.actual_range_label.setStyleSheet("color: #1a1a1a;")
+        self.actual_range_label.setWordWrap(True)
         acs_card_layout.addWidget(self.actual_range_label)
 
-        # 显示单位 + 零点校准状态
+        # ---- 显示单位（原与「零点状态 / 去皮按钮」挤在一行，现拆成独立行） ----
         unit_row = QHBoxLayout()
-        unit_row.setSpacing(10)
+        unit_row.setSpacing(8)
         unit_row.addWidget(BodyLabel("显示单位:"))
         self.unit_combo = ComboBox()
         self.unit_combo.addItems(["安培 (A)", "毫安 (mA)"])
         self.unit_combo.setCurrentIndex(0 if self.current_unit == 'A' else 1)
         self.unit_combo.currentIndexChanged.connect(self.on_unit_changed)
         unit_row.addWidget(self.unit_combo)
+        unit_row.addStretch()
+        acs_card_layout.addLayout(unit_row)
 
-        unit_row.addWidget(BodyLabel("零点校准:"))
+        # ---- 零点校准状态（多路时文案会变长，独占一行） ----
+        zero_row = QHBoxLayout()
+        zero_row.setSpacing(8)
+        zero_row.addWidget(BodyLabel("零点校准:"))
         self.zero_status_label = BodyLabel("未校准（零点=VCC/2）")
         self.zero_status_label.setStyleSheet("color: #888; font-weight: bold;")
-        unit_row.addWidget(self.zero_status_label)
+        zero_row.addWidget(self.zero_status_label)
+        zero_row.addStretch()
+        acs_card_layout.addLayout(zero_row)
 
-        # 去皮按钮放在设置区内（与零点状态同一行）：
+        # ---- 去皮按钮（独立成行；仍放在设置区内） ----
         # 采集前即可反复点击归零，不依赖「开始采集」后的数据；
         # 多路连接时对有数据流入的通道分别校准（各路零点独立）
+        tare_row = QHBoxLayout()
+        tare_row.setSpacing(8)
         self.zero_cal_btn = PushButton("去皮")
         self.zero_cal_btn.setFixedHeight(32)
         self.zero_cal_btn.setMinimumWidth(80)
@@ -297,14 +328,13 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
                                      "多路连接时对有数据流入的通道分别校准（各路零点独立）")
         self.zero_cal_btn.setEnabled(False)   # 连接后由 _set_collect_enabled 打开
         self.zero_cal_btn.clicked.connect(self.tare_now)
-        unit_row.addWidget(self.zero_cal_btn)
-
-        unit_row.addStretch()
-        acs_card_layout.addLayout(unit_row)
+        tare_row.addWidget(self.zero_cal_btn)
+        tare_row.addStretch()
+        acs_card_layout.addLayout(tare_row)
 
         # AC 模式 RMS 窗口设置（仅 AC 模式可用；对全部通道共用）
         ac_row = QHBoxLayout()
-        ac_row.setSpacing(10)
+        ac_row.setSpacing(8)
         ac_row.addWidget(BodyLabel("AC RMS 窗口:"))
         self.ac_window_spin = SpinBox()
         self.ac_window_spin.setRange(5, 500)
@@ -313,9 +343,13 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
         self.ac_window_spin.setToolTip("AC 模式下计算 RMS 的滚动窗口大小（采样点数，全部通道共用）")
         self.ac_window_spin.valueChanged.connect(self.on_ac_window_changed)
         self.ac_window_spin.setEnabled(self.current_mode == 'AC')
+        self.ac_window_spin.setFixedWidth(140)
         ac_row.addWidget(self.ac_window_spin)
         ac_row.addStretch()
         acs_card_layout.addLayout(ac_row)
+
+        # 卡片高度在构造时按内容 sizeHint 固定，先把量程文案填好再建卡
+        self.update_range_display()
 
         card_acs = FluentCard("ACS712 参数", card_acs_content, expanded=True, icon=FIF.SETTING)
         self.card_acs = card_acs
@@ -327,29 +361,7 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
         self._active_channel_combo.currentIndexChanged.connect(
             self._on_active_channel_changed)
         card_acs.add_header_widget(self._active_channel_combo)
-        layout.addWidget(card_acs)
-
-        # ========== 卡片3：实时数据（可折叠，每路一行同屏） ==========
-        self._build_data_card()
-        layout.addWidget(self.card_data)
-
-        # 隐藏摘要标签：**不加入可见布局**——多路时单一汇总位会被各路
-        # 数据轮流抢占，可见区只保留每路一行的实时明细。
-        # 它的唯一职责是全屏浮动面板折叠态摘要（FloatingDataPanel 依赖
-        # .text() 读文本，不 reparent 不要求可见），内容 = 最新活动一路。
-        self.current_value_label = BodyLabel("--.- A")
-        self.current_value_label.setFont(QFont("Cascadia Code", 14, QFont.Weight.Bold))
-        self.current_value_label.setStyleSheet("color: #0078d4;")
-        self.current_value_label.setParent(self)
-        self.current_value_label.hide()
-
-        # ========== 卡片4：图表 + 数据记录（可折叠） ==========
-        self._build_chart_card(layout, "电流-时间曲线", self.current_value_label)
-
-        # ========== 卡片5：操作按钮（可折叠） ==========
-        self._build_action_card(layout)
-        self.update_range_display()
-        self._finish_page(layout, scroll, content, main_layout)
+        return card_acs
 
     # ------------------------------------------------------------------
     # 多路连接管理：通道的增删 / 行控件 / 单路连接控制
@@ -422,7 +434,6 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
         self.update_stats()
         self.update_chart()
         self._refresh_live_values()
-        self._refresh_summary_text()
 
     def on_adc_bits_changed(self, index):
         bits_map = {0: 8, 1: 10, 2: 12, 3: 14, 4: 16}
@@ -461,7 +472,6 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
         self.update_stats()
         self.update_chart()
         self._refresh_live_values()
-        self._refresh_summary_text()
 
     def on_ac_window_changed(self, value):
         self.kernel.set_rms_window(value)
@@ -502,7 +512,6 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
         self.update_stats()
         self.update_chart()
         self._refresh_live_values()
-        self._refresh_summary_text()
 
     def _sync_module_settings(self):
         """把内核模块级设置（模式/单位/RMS 窗口）同步回界面控件。"""
@@ -548,51 +557,13 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
         lo, hi, max_adc, src = self.kernel.measurable_range(
             self._active_channel_obj())
         self.actual_range_label.setText(
-            f"可测范围: {lo:.2f}A ~ {hi:.2f}A "
+            f"可测范围: {lo:.2f}A ~ {hi:.2f}A\n"
             f"(ADC {max_adc}, 分压 {src['divider_ratio']:.3f}x, 受 ADC 量程限制)"
         )
-
-    # ============================================================
-    # 多路连接管理：通道的增删 / 行控件 / 单路连接控制
-    # ============================================================
-
-
-
-
-
-
-
-    def _refresh_summary_text(self):
-        """隐藏摘要标签取「最近一路有数据的通道」最新值（供全屏折叠摘要）。"""
-        for ch in reversed(self.channels):
-            if ch.current_data:
-                self.current_value_label.setText(
-                    f"{ch.name}: "
-                    f"{self.kernel.format_current(ch.current_data[-1])} "
-                    f"{self.current_unit}")
-                return
-        self.current_value_label.setText(f"--.- {self.current_unit}")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        # 窄栏里该行文案较长会折行；卡片高度构造时即固定，文案变高后需重算
+        card = getattr(self, 'card_acs', None)
+        if card is not None:
+            card.refresh_height()
 
     # ------------------------------------------------------------------
     # 采集控制
@@ -610,29 +581,21 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
                      if getattr(ch, 'connected', False)))
         self._refresh_collect_btn()
         self.save_btn.setEnabled(False)
-        self.current_value_label.setText("电流: 采集中...")
         for ch in self.channels:
             live = self._live_rows.get(ch.id)
             if live:
                 live['raw_label'].setText(f"{ch.name} ADC: 采集中...")
+        # 开始采集后自动切到「数据」页（左栏），不用再手点
+        self._switch_mode('live')
 
 
     def _apply_stopped_ui(self):
-        """采集已停止：刷新按钮与汇总标签。"""
+        """采集已停止：刷新按钮与保存可用性。"""
         self._collecting = False
         self._refresh_collect_btn()
         total = sum(len(ch.current_data) for ch in self.channels)
         self.save_btn.setEnabled(total > 0)
         log.info("停止采集，共 %d 个数据点", total)
-        if total > 0:
-            # 汇总标签显示数据最多通道的均值
-            main = max(self.channels, key=lambda c: len(c.current_data))
-            stats = self.kernel.channel_stats(main)
-            if stats.get('count'):
-                self.current_value_label.setText(
-                    f"{main.name} 均值: "
-                    f"{self.kernel.format_current(stats['mean'])} "
-                    f"{self.current_unit}")
 
     # ------------------------------------------------------------------
     # 内核事件 → UI（QTimer 在 GUI 线程消费，避免后台线程直接碰 QWidget）
@@ -664,9 +627,6 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
                 live['value_label'].setText(
                     f"{self.kernel.format_current(display)} "
                     f"{self.current_unit}")
-            self.current_value_label.setText(
-                f"{ch.name}: {self.kernel.format_current(value)} "
-                f"{self.current_unit}")
             return
 
         if kind == EVENT_SAMPLE_RECORDED and ch is not None:
@@ -705,7 +665,6 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
                     live['raw_label'].setText(f"{ch.name} ADC: 已断开")
                     live['vadc_label'].setText("ADC端电压: --.- V")
                     live['vsensor_label'].setText("传感器输出: --.- V")
-            self._refresh_summary_text()
             self._set_collect_enabled(self.kernel.connected_any())
             return
 
@@ -730,7 +689,6 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
             self._sync_module_settings()
             self.update_zero_status_label()
             self._refresh_live_values()
-            self._refresh_summary_text()
             return
 
         if kind == EVENT_ERROR and ch is not None:
@@ -824,7 +782,6 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
                 live['raw_label'].setText(f"{ch.name} ADC: ------")
                 live['vadc_label'].setText("ADC端电压: --.- V")
                 live['vsensor_label'].setText("传感器输出: --.- V")
-        self.current_value_label.setText(f"--.- {self.current_unit}")
         self.stats_label.setText("统计: 暂无数据")
         self.chart.clear_chart()
         self.save_btn.setEnabled(False)
