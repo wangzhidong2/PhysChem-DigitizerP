@@ -17,13 +17,12 @@ import os
 import importlib.util
 from datetime import datetime
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget, QSplitter,
+    QWidget, QVBoxLayout, QHBoxLayout,
 )
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QFont
 from qfluentwidgets import (
-    PushButton, ComboBox, TitleLabel, SubtitleLabel, PrimaryPushButton,
-    SegmentedWidget, SmoothScrollArea, BodyLabel, CaptionLabel, SwitchButton,
+    PushButton, ComboBox, BodyLabel, CaptionLabel, SwitchButton,
     FluentIcon as FIF,
 )
 # 数字框必须用 core_ui 的修复版：库原生 SpinBox 的文字区未加入布局，
@@ -47,15 +46,8 @@ from core_ui import (
     sync_kernel_channels,
     fluent_message_box,
     ChannelPanelMixin,
-    ChartPanel,
-    ExpandableTextEdit,
-    FlowWrapBox,
-    SafeFlowLayout,
     card_style,
     FluentCard,
-    scroll_area_style,
-    page_bg_style,
-    update_collect_btn,
 )
 
 log = get_logger("voltage_sensor")
@@ -168,246 +160,31 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         """格式化显示（委托内核）"""
         return self.kernel.format_voltage(voltage_v)
 
-# ------------------------------------------------------------------
+    # ------------------------------------------------------------------
     # 页面骨架：双栏（左：设置/数据 切换 + 独立滚动，右：图表铺满）
     # ------------------------------------------------------------------
 
     def init_ui(self):
         """双栏布局：左栏调参数/看数据，右栏图表铺满。
 
-        - 左栏「设置 / 数据」用内嵌 qfluentwidgets 原生 SegmentedWidget 切换，
-          开始采集后自动切到「数据」页
-        - 左栏窄，通道子卡与实时行改用紧凑排布（_compact_channels）
-        - 图表区不再有全屏按钮（全屏功能已取消）
+        骨架（可拖动分栏、设置/数据切换、实时数据卡、数据记录卡、拟合卡、
+        图表控制区、刷新定时器）由公共层
+        ``ChannelPanelMixin._build_two_column_page`` 提供；本模块只负责
+        「设置」页里的卡片。
         """
-        # 左栏是窄栏：通道子卡两行排布、实时行竖排、统计行挪到卡片外
-        self._compact_channels = True
+        self._build_two_column_page("电压", chart_title="图表")
 
-        # 图表控件先建：左栏「数据」页要放它的拟合/离群点分析面板
-        self.chart = ChartPanel()
-        self.chart.set_ai_data_provider(self._ai_data)
-        self.chart.setMinimumHeight(240)
-
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
-
-        page = QWidget()
-        page.setStyleSheet(page_bg_style())
-        outer = QVBoxLayout(page)
-        outer.setContentsMargins(20, 16, 20, 16)
-        outer.setSpacing(12)
-
-        # 页面标题：用 TitleLabel 自动适配主题
-        title = TitleLabel("电压")
-        outer.addWidget(title)
-
-        # 可拖动分栏：默认左侧 420px，右侧图表吃掉剩余宽度
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(10)
-        self.splitter.addWidget(self._build_left_column())
-        self.splitter.addWidget(self._build_chart_panel())
-        self.splitter.setStretchFactor(0, 0)
-        self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([460, 820])
-        outer.addWidget(self.splitter, 1)
-
-        main_layout.addWidget(page)
-        self._start_kernel_timers()
-
-    # ------------------------------------------------------------------
-    # 左栏：设置 / 数据 两页
-    # ------------------------------------------------------------------
-
-    def _build_left_column(self):
-        """左栏：顶部「设置/数据」切换 + 下方两页（各自独立滚动）。"""
-        left = QWidget()
-        left.setMinimumWidth(450)
-        v = QVBoxLayout(left)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(10)
-
-        # 内嵌组件库原生 SegmentedWidget：选中项白底圆角 + 下方蓝色短条，
-        # 颜色跟随主题色，亮暗切换自动生效
-        self.mode_switch = SegmentedWidget()
-        self.mode_switch.addItem('settings', '设置')
-        self.mode_switch.addItem('live', '数据')
-        self.mode_switch.currentItemChanged.connect(self._on_mode_switched)
-        v.addWidget(self.mode_switch)
-
-        self.left_stack = QStackedWidget()
-        self.left_stack.addWidget(self._build_settings_page())
-        self.left_stack.addWidget(self._build_live_page())
-        v.addWidget(self.left_stack, 1)
-
-        self.mode_switch.setCurrentItem('settings')
-        return left
-
-    def _as_scroll(self, host):
-        """把左栏某一页包进独立滚动区（Fluent 平滑滚动条，非系统滑条）。"""
-        scroll = SmoothScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet(scroll_area_style())
-        scroll.setWidget(host)
-        return scroll
-
-    def _build_settings_page(self):
+    def _build_settings_cards(self, layout):
         """左栏「设置」页：连接控制 + ADC 与电路参数。"""
-        host = QWidget()
-        host.setStyleSheet(page_bg_style())
-        pl = QVBoxLayout(host)
-        pl.setContentsMargins(0, 0, 0, 0)
-        pl.setSpacing(12)
-
-        # ========== 卡片1：连接控制（可折叠，多路子卡布局） ==========
+        # ========== 卡片1：连接控制（多路子卡，窄栏两行排布） ==========
         self._build_conn_card(
-            pl,
+            layout,
             "增加一路 ESP32 连接：\n"
             "每路可单独选择「有线串口 / 模拟器」，单独连接/断开，\n"
             "单独换曲线颜色；多路数据叠加画在同一张图上")
 
-        # ========== 卡片2：ADC 与电路参数（可折叠，按连接独立） ==========
-        pl.addWidget(self._build_adc_card())
-        pl.addStretch(1)
-        return self._as_scroll(host)
-
-    def _build_live_page(self):
-        """左栏「数据」页：实时数据（每路一块）+ 统计 + 数据记录。"""
-        host = QWidget()
-        host.setStyleSheet(page_bg_style())
-        vl = QVBoxLayout(host)
-        vl.setContentsMargins(0, 0, 0, 0)
-        vl.setSpacing(12)
-
-        # ========== 卡片：实时数据（每路一块，块间留白） ==========
-        self._build_data_card()
-        self._live_layout.setSpacing(12)
-        vl.addWidget(self.card_data)
-
-        # 统计行：窄栏下不放进卡片（FluentCard 高度构造时即固定，
-        # 多通道统计文本换行变高会被裁切），放到卡片下方随文本自适应
-        if getattr(self, '_stats_external', False):
-            self.stats_label.setWordWrap(True)
-            vl.addWidget(self.stats_label)
-
-        # ========== 卡片：数据记录（固定展开，不再做展开/收起） ==========
-        self.data_text = ExpandableTextEdit()
-        # 隐藏文本区自带的「数据记录 / 展开收起」标题行——卡片已给出标题
-        self.data_text.set_embedded_mode(True)
-        # 窄栏里不让最长一行把卡片顶宽，超出宽度走横向滚动
-        self.data_text.set_auto_reserve_width(False)
-        # 一行日志比栏宽长，换行显示避免右侧被裁掉
-        self.data_text.set_wrap_lines(True)
-        self.data_text.setMinimumHeight(168)
-        vl.addWidget(FluentCard("数据记录", self.data_text, expanded=True,
-                                icon=FIF.DOCUMENT))
-
-        # ========== 拟合 / 离群点剔除（Fluent 原生可折叠卡片，默认收起） ==========
-        # 面板本身按窄栏纵向排布设计，放左栏「数据」页
-        panel = self.chart.get_analysis_panel()
-        self.analysis_card = FluentCard("拟合与离群点", panel, expanded=False,
-                                        icon=FIF.EDIT)
-        # 拟合注解会随拟合方式换行，换行后卡片高度需要重算，否则底部被裁切
-        for combo in panel.findChildren(ComboBox):
-            combo.currentIndexChanged.connect(self._refresh_analysis_height)
-        vl.addWidget(self.analysis_card)
-
-        vl.addStretch(1)
-        return self._as_scroll(host)
-
-    # ------------------------------------------------------------------
-    # 右栏：图表 + 数据控制区
-    # ------------------------------------------------------------------
-
-    def _build_chart_panel(self):
-        """右栏：图表卡片（标题 + 数据控制区 + 通道勾选 + 图表，直接铺满）。
-
-        不做折叠：整栏只有图表，折叠后只剩一片空白。
-        """
-        content = QWidget()
-        content.setObjectName("card")
-        content.setStyleSheet(card_style())
-        v = QVBoxLayout(content)
-        v.setContentsMargins(16, 10, 16, 12)
-        v.setSpacing(10)
-
-        # 标题行 + 数据控制区：开始/停止二合一 + 保存数据 + 清除数据
-        title_row = QHBoxLayout()
-        title_row.setSpacing(8)
-        title_row.addWidget(SubtitleLabel("图表"))
-        title_row.addStretch()
-
-        self.collect_btn = PrimaryPushButton("开始采集")
-        self.collect_btn.setFixedHeight(32)
-        update_collect_btn(self.collect_btn, False)
-        self.collect_btn.clicked.connect(self.toggle_collection)
-        self.collect_btn.setEnabled(False)
-        title_row.addWidget(self.collect_btn)
-
-        self.save_btn = PushButton("保存数据")
-        self.save_btn.setFixedHeight(32)
-        self.save_btn.clicked.connect(self.save_data)
-        self.save_btn.setEnabled(False)
-        title_row.addWidget(self.save_btn)
-
-        self.clear_btn = PushButton("清除数据")
-        self.clear_btn.setFixedHeight(32)
-        self.clear_btn.clicked.connect(self.clear_data)
-        title_row.addWidget(self.clear_btn)
-
-        v.addLayout(title_row)
-
-        # 通道显示勾选（仅影响图表显示；采集/统计/保存不受影响）
-        self._visibility_flow = SafeFlowLayout(isTight=True)
-        self._visibility_flow.setHorizontalSpacing(14)
-        self._visibility_flow.setVerticalSpacing(4)
-        self._visibility_container = FlowWrapBox(self._visibility_flow)
-        v.addWidget(self._visibility_container)
-
-        # 图表（在 init_ui 里已建好，分析面板挂在左栏「数据」页）
-        v.addWidget(self.chart, 1)
-
-        self.card_chart = content
-        return content
-
-    # ------------------------------------------------------------------
-    # 左栏页面切换 / 定时器
-    # ------------------------------------------------------------------
-
-    def _on_mode_switched(self, route_key):
-        """「设置 / 数据」切换：第 0 页设置、第 1 页数据。"""
-        stack = getattr(self, 'left_stack', None)
-        if stack is not None:
-            stack.setCurrentIndex(0 if route_key == 'settings' else 1)
-
-    def _switch_mode(self, route_key):
-        """切到左栏指定页（开始采集后自动跳到「数据」页）。"""
-        sw = getattr(self, 'mode_switch', None)
-        if sw is None:
-            return
-        if sw.currentRouteKey() == route_key:
-            self._on_mode_switched(route_key)
-        else:
-            sw.setCurrentItem(route_key)
-
-    def _refresh_analysis_height(self, *_args):
-        """拟合方式切换后重算分析卡高度（注解换行会改变内容高度）。"""
-        card = getattr(self, 'analysis_card', None)
-        if card is not None:
-            QTimer.singleShot(0, card.refresh_height)
-
-    def _start_kernel_timers(self):
-        """启动图表刷新与内核事件消费定时器（替代 _finish_page）。"""
-        self.timer = QTimer()
-        self.timer.timeout.connect(self.update_chart)
-        self.timer.start(100)
-
-        self._events = self.kernel.subscribe()
-        self._event_timer = QTimer(self)
-        self._event_timer.timeout.connect(self._drain_kernel_events)
-        self._event_timer.start(50)
+        # ========== 卡片2：ADC 与电路参数（按连接独立） ==========
+        layout.addWidget(self._build_adc_card())
 
     # ------------------------------------------------------------------
     # 参数卡：ADC 与电路参数（窄栏竖排）
@@ -628,16 +405,13 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         unit_row.addStretch()
         lay.addLayout(unit_row)
 
-        # ---- 去皮（状态一行 + 按钮整行，窄栏下不挤） ----
+        # ---- 去皮：一个按钮；只在真启用了零点时才在右侧补一句状态 ----
+        # 未启用时不显示「去皮: 未启用」这种占位文字，按钮上也不写说明
+        # （说明放 tooltip，避免把按钮文字撑长）
         tare_row = QHBoxLayout()
         tare_row.setSpacing(8)
-        tare_row.addWidget(BodyLabel("去皮:"))
-        self.tare_status_label = BodyLabel("未启用")
-        self.tare_status_label.setStyleSheet("color: #888; font-weight: bold;")
-        tare_row.addWidget(self.tare_status_label, 1)
-        lay.addLayout(tare_row)
 
-        self.tare_btn = PushButton("去皮（取最近 10 点均值为零点）")
+        self.tare_btn = PushButton("去皮")
         self.tare_btn.setFixedHeight(36)
         self.tare_btn.setToolTip(
             "取最近 10 个采样点的平均值作为零点，从测量值中扣除。\n"
@@ -645,7 +419,13 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
             "可反复点击重新归零；多路连接时对有数据流入的通道分别去皮（各路零点独立）。")
         self.tare_btn.clicked.connect(self.tare_now)
         self.tare_btn.setEnabled(False)
-        lay.addWidget(self.tare_btn)
+        tare_row.addWidget(self.tare_btn)
+
+        self.tare_status_label = CaptionLabel("")
+        self.tare_status_label.setWordWrap(True)
+        self.tare_status_label.hide()
+        tare_row.addWidget(self.tare_status_label, 1)
+        lay.addLayout(tare_row)
 
         card = FluentCard("ADC 与电路参数", content, expanded=True, icon=FIF.SETTING)
         self.card_adc = card
@@ -852,17 +632,18 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         self.update_tare_status_label()
 
     def update_tare_status_label(self):
-        """刷新去皮状态标签：多路时逐路显示零点（各路独立）。"""
+        """刷新去皮状态：只在真有通道启用零点时显示（未启用不留占位文字）。"""
         actives = [ch for ch in self.channels if ch.tare_active]
         if actives:
-            text = "已启用 (" + "; ".join(
+            self.tare_status_label.setText("零点: " + "; ".join(
                 f"{ch.name} {self.format_voltage(ch.tare_offset_v)}{self.current_unit}"
-                for ch in actives) + ")"
-            self.tare_status_label.setText(text)
-            self.tare_status_label.setStyleSheet("color: green; font-weight: bold;")
+                for ch in actives))
+            self.tare_status_label.setStyleSheet(
+                "color: green; font-weight: bold;")
+            self.tare_status_label.show()
         else:
-            self.tare_status_label.setText("未启用")
-            self.tare_status_label.setStyleSheet("color: #888; font-weight: bold;")
+            self.tare_status_label.clear()
+            self.tare_status_label.hide()
         self._reflow_adc_params()
 
     def tare_now(self):

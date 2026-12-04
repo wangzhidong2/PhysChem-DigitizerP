@@ -28,7 +28,7 @@ import _vendor_boot  # noqa: E402  (有意放在 Qt / 组件库导入之前)
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QPushButton, QFrame, QSizePolicy, QTextEdit,
     QApplication, QScrollArea, QListWidget, QListWidgetItem,
-    QStyledItemDelegate, QStyle,
+    QStyledItemDelegate, QStyle, QStackedWidget, QSplitter,
 )
 from PySide6.QtCore import (Qt, Signal, QThread, QPoint, QSize, QTimer,
                             QEvent, QAbstractNativeEventFilter)
@@ -50,11 +50,11 @@ with _contextlib.redirect_stdout(_io.StringIO()):
         SpinBox as _LibSpinBox,
         DoubleSpinBox as _LibDoubleSpinBox,
         LineEdit, TextEdit, Dialog, MessageBox, MessageBoxBase, StrongBodyLabel,
-        SubtitleLabel, BodyLabel, CaptionLabel,
+        SubtitleLabel, BodyLabel, CaptionLabel, TitleLabel,
         isDarkTheme, qconfig, QConfig, ConfigItem, OptionsConfigItem, OptionsValidator,
         ConfigSerializer,
         ExpandGroupSettingCard, FluentIcon, RadioButton, CheckBox, FlowLayout,
-        AdaptiveFlowLayout,
+        AdaptiveFlowLayout, SegmentedWidget, SmoothScrollArea,
     )
 from qfluentwidgets.components.dialog_box import ColorDialog
 
@@ -4758,10 +4758,6 @@ def update_collect_btn(btn, collecting):
     apply_module_theme() 主题切换时会自动重刷，无需各模块处理。
     """
     from qfluentwidgets import FluentIcon as _FIF
-    btn.setText("停止采集" if collecting else "开始采集")
-    btn.setIcon(_FIF.PAUSE if collecting else _FIF.PLAY)
-    btn.setProperty('_is_collect_btn', True)
-    btn.setProperty('_is_collecting', bool(collecting))
     c = _theme_colors()
     if collecting:
         # 采集中 → 停止：白底（暗色为深灰底）+ 正文色 + 边框
@@ -4770,6 +4766,7 @@ def update_collect_btn(btn, collecting):
                                c['card_border'], c['hover_bg'])
         else:
             bg, fg, bd, hov = ('#ffffff', '#1a1a1a', '#d0d0d0', '#f5f5f5')
+        icon = _FIF.PAUSE
         qss = (
             f"QPushButton {{ background-color: {bg}; color: {fg};"
             f" border: 1px solid {bd}; border-radius: 6px;"
@@ -4781,6 +4778,8 @@ def update_collect_btn(btn, collecting):
         )
     else:
         # 未采集 → 开始：主题色底 + 白字（Primary 视觉）
+        fg = '#ffffff'
+        icon = _FIF.PLAY
         qss = (
             f"QPushButton {{ background-color: {c['accent']}; color: #ffffff;"
             " border: none; border-radius: 6px;"
@@ -4789,6 +4788,14 @@ def update_collect_btn(btn, collecting):
             " QPushButton:disabled { background-color: #888888;"
             " color: #dddddd; }"
         )
+
+    btn.setText("停止采集" if collecting else "开始采集")
+    # 图标必须显式给颜色：PrimaryPushButton._drawIcon 会把 FluentIcon 反色
+    # （它假定按钮底色是主题色），直接传 FluentIcon 在「停止采集」的白底上
+    # 会被画成白色，整个图标看不见。传带颜色的 QIcon 则按原色绘制。
+    btn.setIcon(icon.icon(color=QColor(fg)))
+    btn.setProperty('_is_collect_btn', True)
+    btn.setProperty('_is_collecting', bool(collecting))
     btn.setStyleSheet(qss)
 
 
@@ -6890,6 +6897,234 @@ class ChannelPanelMixin:
         actions_layout.addStretch()
         layout.addWidget(FluentCard("操作按钮", content, expanded=True,
                                     icon=FluentIcon.PLAY))
+
+    # ---------------- 双栏骨架（左 设置/数据 切换 + 右 图表） ----------------
+    def _build_two_column_page(self, title, n_plots=1, chart_title='图表'):
+        """双栏页面骨架：左栏「设置 / 数据」切换（各自独立滚动），右栏图表铺满。
+
+        模块在 __init__ 里调用本方法后需实现：
+
+            _build_settings_cards(layout)   往左栏「设置」页放卡片
+                                             （连接控制 + 本模块参数卡）
+
+        可选实现：
+
+            _live_extra_rows()              实时数据卡内的额外说明行（控件序列）
+
+        与旧的单列布局（_build_conn_card + _build_data_card +
+        _build_chart_card + _finish_page）互斥，二者选其一。
+        """
+        # 左栏是窄栏：通道子卡两行排布、实时行竖排、统计行挪到卡片外
+        self._compact_channels = True
+
+        # 图表先建：左栏「数据」页要放它的拟合/离群点分析面板
+        self.chart = ChartPanel(n_plots=n_plots)
+        self.chart.set_ai_data_provider(self._ai_data)
+        self.chart.setMinimumHeight(240)
+
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        page = QWidget()
+        page.setStyleSheet(page_bg_style())
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(20, 16, 20, 16)
+        outer.setSpacing(12)
+
+        # 页面标题：用 TitleLabel 自动适配主题
+        outer.addWidget(TitleLabel(title))
+
+        # 可拖动分栏：默认左侧 450px，右侧图表吃掉剩余宽度
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(10)
+        self.splitter.addWidget(self._build_left_column())
+        self.splitter.addWidget(self._build_chart_side(chart_title))
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([450, 850])
+        outer.addWidget(self.splitter, 1)
+
+        main_layout.addWidget(page)
+        self._start_kernel_timers()
+
+    def _build_left_column(self):
+        """左栏：顶部「设置/数据」切换 + 下方两页（各自独立滚动）。"""
+        left = QWidget()
+        left.setMinimumWidth(450)
+        v = QVBoxLayout(left)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(10)
+
+        # 内嵌组件库原生 SegmentedWidget：选中项白底圆角 + 下方蓝色短条，
+        # 颜色跟随主题色，亮暗切换自动生效
+        self.mode_switch = SegmentedWidget()
+        self.mode_switch.addItem('settings', '设置')
+        self.mode_switch.addItem('live', '数据')
+        self.mode_switch.currentItemChanged.connect(self._on_mode_switched)
+        v.addWidget(self.mode_switch)
+
+        self.left_stack = QStackedWidget()
+        self.left_stack.addWidget(self._build_settings_page())
+        self.left_stack.addWidget(self._build_live_page())
+        v.addWidget(self.left_stack, 1)
+
+        self.mode_switch.setCurrentItem('settings')
+        return left
+
+    def _as_scroll(self, host):
+        """把左栏某一页包进独立滚动区（Fluent 平滑滚动条，非系统滑条）。"""
+        scroll = SmoothScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet(scroll_area_style())
+        scroll.setWidget(host)
+        return scroll
+
+    def _build_settings_page(self):
+        """左栏「设置」页：连接控制 + 本模块参数卡（_build_settings_cards 填充）。"""
+        host = QWidget()
+        host.setStyleSheet(page_bg_style())
+        pl = QVBoxLayout(host)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(12)
+        self._build_settings_cards(pl)
+        pl.addStretch(1)
+        return self._as_scroll(host)
+
+    def _build_settings_cards(self, layout):
+        """子类钩子：往左栏「设置」页放卡片（连接控制 + 本模块参数卡）。"""
+        raise NotImplementedError
+
+    def _live_extra_rows(self):
+        """子类钩子：实时数据卡内、统计行上方的额外说明行控件。"""
+        return ()
+
+    def _build_live_page(self):
+        """左栏「数据」页：实时数据 + 统计 + 数据记录 + 拟合/离群点。"""
+        host = QWidget()
+        host.setStyleSheet(page_bg_style())
+        vl = QVBoxLayout(host)
+        vl.setContentsMargins(0, 0, 0, 0)
+        vl.setSpacing(12)
+
+        # ========== 卡片：实时数据（每路一块，块间留白） ==========
+        self._build_data_card(list(self._live_extra_rows()))
+        self._live_layout.setSpacing(12)
+        vl.addWidget(self.card_data)
+
+        # 统计行：窄栏下不放进卡片（卡片高度构造时即固定，长文本换行会被裁切）
+        if getattr(self, '_stats_external', False):
+            self.stats_label.setWordWrap(True)
+            vl.addWidget(self.stats_label)
+
+        # ========== 卡片：数据记录（固定展开，不做展开/收起） ==========
+        self.data_text = ExpandableTextEdit()
+        # 隐藏文本区自带的「数据记录 / 展开收起」标题行——卡片已给出标题
+        self.data_text.set_embedded_mode(True)
+        # 窄栏里不让最长一行把卡片顶宽，长行改为换行显示
+        self.data_text.set_auto_reserve_width(False)
+        self.data_text.set_wrap_lines(True)
+        self.data_text.setMinimumHeight(168)
+        vl.addWidget(FluentCard('数据记录', self.data_text, expanded=True,
+                                icon=FluentIcon.DOCUMENT))
+
+        # ========== 卡片：拟合 / 离群点剔除（Fluent 原生可折叠，默认收起） ==========
+        panel = self.chart.get_analysis_panel()
+        self.analysis_card = FluentCard('拟合与离群点', panel, expanded=False,
+                                        icon=FluentIcon.EDIT)
+        # 拟合注解会随拟合方式换行，换行后卡片高度需要重算，否则底部被裁切
+        for combo in panel.findChildren(ComboBox):
+            combo.currentIndexChanged.connect(self._refresh_analysis_height)
+        vl.addWidget(self.analysis_card)
+
+        vl.addStretch(1)
+        return self._as_scroll(host)
+
+    def _build_chart_side(self, chart_title):
+        """右栏：图表卡片（标题 + 数据控制区 + 通道勾选 + 图表，直接铺满）。
+
+        不做折叠：整栏只有图表，折叠后只剩一片空白。
+        """
+        content = QWidget()
+        content.setObjectName('card')
+        content.setStyleSheet(card_style())
+        v = QVBoxLayout(content)
+        v.setContentsMargins(16, 10, 16, 12)
+        v.setSpacing(10)
+
+        # 标题行 + 数据控制区：开始/停止二合一 + 保存数据 + 清除数据
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title_row.addWidget(SubtitleLabel(chart_title))
+        title_row.addStretch()
+
+        self.collect_btn = PrimaryPushButton('开始采集')
+        self.collect_btn.setFixedHeight(32)
+        update_collect_btn(self.collect_btn, False)
+        self.collect_btn.clicked.connect(self.toggle_collection)
+        self.collect_btn.setEnabled(False)
+        title_row.addWidget(self.collect_btn)
+
+        self.save_btn = PushButton('保存数据')
+        self.save_btn.setFixedHeight(32)
+        self.save_btn.clicked.connect(self.save_data)
+        self.save_btn.setEnabled(False)
+        title_row.addWidget(self.save_btn)
+
+        self.clear_btn = PushButton('清除数据')
+        self.clear_btn.setFixedHeight(32)
+        self.clear_btn.clicked.connect(self.clear_data)
+        title_row.addWidget(self.clear_btn)
+
+        v.addLayout(title_row)
+
+        # 通道显示勾选（仅影响图表显示；采集/统计/保存不受影响）
+        self._visibility_flow = SafeFlowLayout(isTight=True)
+        self._visibility_flow.setHorizontalSpacing(14)
+        self._visibility_flow.setVerticalSpacing(4)
+        self._visibility_container = FlowWrapBox(self._visibility_flow)
+        v.addWidget(self._visibility_container)
+
+        v.addWidget(self.chart, 1)
+
+        self.card_chart = content
+        return content
+
+    def _on_mode_switched(self, route_key):
+        """「设置 / 数据」切换：第 0 页设置、第 1 页数据。"""
+        stack = getattr(self, 'left_stack', None)
+        if stack is not None:
+            stack.setCurrentIndex(0 if route_key == 'settings' else 1)
+
+    def _switch_mode(self, route_key):
+        """切到左栏指定页（开始采集后自动跳到「数据」页）。"""
+        sw = getattr(self, 'mode_switch', None)
+        if sw is None:
+            return
+        if sw.currentRouteKey() == route_key:
+            self._on_mode_switched(route_key)
+        else:
+            sw.setCurrentItem(route_key)
+
+    def _refresh_analysis_height(self, *_args):
+        """拟合方式切换后重算分析卡高度（注解换行会改变内容高度）。"""
+        card = getattr(self, 'analysis_card', None)
+        if card is not None:
+            QTimer.singleShot(0, card.refresh_height)
+
+    def _start_kernel_timers(self):
+        """启动图表刷新与内核事件消费定时器（替代 _finish_page）。"""
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.update_chart)
+        self.timer.start(100)
+
+        self._events = self.kernel.subscribe()
+        self._event_timer = QTimer(self)
+        self._event_timer.timeout.connect(self._drain_kernel_events)
+        self._event_timer.start(50)
 
     def _finish_page(self, layout, scroll, content, main_layout):
         """收尾：滚动区入页，启动图表刷新与内核事件消费定时器。"""
