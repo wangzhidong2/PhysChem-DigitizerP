@@ -3357,6 +3357,9 @@ class ExpandableTextEdit(QWidget):
         self._expanded = False
         self._embedded = False
         self._longest_line_width = 0
+        # 是否按最长行自动预留文本区宽度：窄栏（双栏布局左栏）里关掉，
+        # 否则最长的一行会把整张卡片顶宽
+        self._auto_reserve_width = True
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -3465,6 +3468,8 @@ class ExpandableTextEdit(QWidget):
     def _track_line_width(self, text):
         """记录最长一行数据的像素宽度，动态调整预留宽度，
         保证左侧数据记录区始终能完整放下一行数据。"""
+        if not self._auto_reserve_width:
+            return
         w = self._metrics.horizontalAdvance(text)
         if w <= self._longest_line_width:
             return
@@ -3489,6 +3494,31 @@ class ExpandableTextEdit(QWidget):
         self._embedded = enabled
         self._header_container.setVisible(not enabled)
         self._apply_state()
+
+    def set_auto_reserve_width(self, enabled=True):
+        """是否按最长行自动预留文本区最小宽度。
+
+        窄栏（双栏布局左栏）里关掉：否则最长的一行数据会把整张卡片顶宽，
+        超出部分改为横向滚动查看。
+        """
+        self._auto_reserve_width = bool(enabled)
+        if not enabled:
+            self.text_edit.setMinimumWidth(0)
+
+    def set_wrap_lines(self, enabled=True):
+        """长行是否自动换行。
+
+        双栏布局的窄左栏里开启：一行日志比栏宽长，不换行会被右侧裁掉。
+        """
+        edit = self.text_edit
+        edit.setLineWrapMode(
+            QTextEdit.LineWrapMode.WidgetWidth if enabled
+            else QTextEdit.LineWrapMode.NoWrap)
+        opt = edit.document().defaultTextOption()
+        opt.setWrapMode(
+            QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere if enabled
+            else QTextOption.WrapMode.NoWrap)
+        edit.document().setDefaultTextOption(opt)
 
 
 def set_data_record_max_lines(max_lines):
@@ -6078,6 +6108,14 @@ class ChannelPanelMixin:
         """按内核通道重建 UI 后的模块级收尾。"""
         pass
 
+    def _refresh_summary_text(self):
+        """全屏浮动面板折叠态摘要的刷新（默认空实现）。
+
+        摘要在双栏布局里已被取消全屏的模块去掉，迁移后的模块不必实现；
+        仍保留图表全屏的模块继续用自己的实现覆盖它。
+        """
+        pass
+
     # ---------------- 配置兼容 ----------------
     def load_config(self):
         return self.kernel.config
@@ -6138,30 +6176,50 @@ class ChannelPanelMixin:
 
     # ---------------- 实时行 ----------------
     def _build_live_row(self, ch):
-        """为一路通道创建实时明细行：名称 + 大字值 + 若干次要字段。"""
+        """为一路通道创建实时明细行：名称 + 大字值 + 若干次要字段。
+
+        ``_compact_channels`` 为真时（双栏布局的窄左栏）改为竖排：名称一行、
+        大字值一行、每个次要字段各占一行 —— 横排在这个宽度下会被裁切。
+        """
         spec = self._live_row_spec(ch)
+        compact = getattr(self, '_compact_channels', False)
         row = QWidget()
-        h = QHBoxLayout(row)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(16)
+        big_key = spec.get('big_key', 'value_label')
+        secondary = spec.get('secondary', [])
 
         name_label = CaptionLabel(ch.name)
-        h.addWidget(name_label)
-
-        big_key = spec.get('big_key', 'value_label')
         big_label = BodyLabel(spec.get('big_text', '--.-'))
-        big_label.setFont(QFont("Cascadia Code", 20, QFont.Weight.Bold))
+        big_label.setFont(QFont("Cascadia Code", 18 if compact else 20,
+                                QFont.Weight.Bold))
         big_label.setStyleSheet(f"color: {ch.color};")
-        h.addWidget(big_label)
-        h.addStretch()
 
         refs = {'row': row, 'name_label': name_label, 'big_key': big_key,
                 big_key: big_label}
-        for key, text in spec.get('secondary', []):
-            label = CaptionLabel(text)
-            label.setFont(QFont("Cascadia Code", 11))
-            h.addWidget(label)
-            refs[key] = label
+
+        if compact:
+            v = QVBoxLayout(row)
+            v.setContentsMargins(0, 2, 0, 2)
+            v.setSpacing(2)
+            v.addWidget(name_label)
+            v.addWidget(big_label)
+            for key, text in secondary:
+                label = CaptionLabel(text)
+                label.setFont(QFont("Cascadia Code", 10))
+                label.setWordWrap(True)
+                v.addWidget(label)
+                refs[key] = label
+        else:
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(16)
+            h.addWidget(name_label)
+            h.addWidget(big_label)
+            h.addStretch()
+            for key, text in secondary:
+                label = CaptionLabel(text)
+                label.setFont(QFont("Cascadia Code", 11))
+                h.addWidget(label)
+                refs[key] = label
 
         self._live_layout.addWidget(row)
         self._live_rows[ch.id] = refs
@@ -6257,20 +6315,25 @@ class ChannelPanelMixin:
 
     # ---------------- 连接子卡 ----------------
     def _build_channel_card(self, ch):
-        """为通道创建一张连接子卡：名称 / 颜色 / 删除 + 连接参数。"""
+        """为通道创建一张连接子卡：名称 / 颜色 / 删除 + 连接参数。
+
+        ``_compact_channels`` 为真时（双栏布局的窄左栏）连接参数拆成两行、
+        头部控件收窄，避免一行塞不下被裁切。
+        """
+        compact = getattr(self, '_compact_channels', False)
         card = FluentCard(ch.default_name, None, True, self)
 
         name_edit = LineEdit(card)
         name_edit.setText(ch.name)
         name_edit.setPlaceholderText("自定义名称")
-        name_edit.setFixedWidth(112)
+        name_edit.setFixedWidth(88 if compact else 112)
         name_edit.setToolTip("图表图例/实时数据中显示的名称（留空恢复默认「通道N」）")
         name_edit.editingFinished.connect(
             lambda c=ch, e=name_edit: self._on_channel_name_edited(c, e.text()))
         card.add_header_widget(name_edit)
 
         color_combo = ComboBox(card)
-        color_combo.setMinimumWidth(96)
+        color_combo.setMinimumWidth(100 if compact else 96)
         color_combo.setToolTip("该连接的图线颜色")
         color_combo.currentIndexChanged.connect(
             lambda i, c=ch: self._on_channel_color_changed(c, i))
@@ -6283,49 +6346,73 @@ class ChannelPanelMixin:
         delete_btn.clicked.connect(lambda _=False, c=ch: self._delete_channel(c))
         card.add_header_widget(delete_btn)
 
-        row1 = QHBoxLayout()
-        row1.setSpacing(8)
-        row1.addWidget(BodyLabel("连接方式"))
+        mode_label = BodyLabel("连接方式")
         mode_combo = ComboBox()
         mode_combo.addItems(["有线串口", "模拟器"])
         mode_combo.setCurrentIndex(1 if ch.mode == 'simulator' else 0)
         mode_combo.currentIndexChanged.connect(
             lambda i, c=ch: self._on_channel_mode_changed(c, i))
-        row1.addWidget(mode_combo)
 
         port_combo = ComboBox()
-        port_combo.setMinimumWidth(80)
+        port_combo.setMinimumWidth(120 if compact else 80)
         self._fill_channel_ports(ch, port_combo)
         port_combo.currentTextChanged.connect(
             lambda t, c=ch: self._on_channel_port_changed(c, t))
         port_label = BodyLabel("串口")
-        row1.addWidget(port_label)
-        row1.addWidget(port_combo)
 
         refresh_btn = PushButton("刷新")
         refresh_btn.setFixedHeight(30)
         refresh_btn.setToolTip("重新枚举本路的串口列表")
         refresh_btn.clicked.connect(
             lambda _=False, c=ch: self._refresh_channel_ports(c))
-        row1.addWidget(refresh_btn)
 
-        row1.addWidget(BodyLabel("采样频率"))
+        rate_label = BodyLabel("采样频率")
         sample_rate_combo = SampleRateComboBox()
         sample_rate_combo.setSampleInterval(ch.sample_interval_ms)
         sample_rate_combo.setMaximumWidth(110)
         sample_rate_combo.sampleIntervalChanged.connect(
             lambda ms, c=ch: self._on_channel_sample_interval_changed(c, ms))
-        row1.addWidget(sample_rate_combo)
-
-        row1.addStretch()
 
         connect_btn = PrimaryPushButton("连接")
         connect_btn.setFixedHeight(30)
         connect_btn.clicked.connect(
             lambda _=False, c=ch: self._toggle_channel_connection(c))
-        row1.addWidget(connect_btn)
+
         w1 = QWidget()
-        w1.setLayout(row1)
+        if compact:
+            # 窄栏：两行 —— 「连接方式 / 串口 / 刷新」+「采样频率 / 连接」
+            # 连接方式只有两项，固定窄宽把位置让给串口下拉
+            mode_combo.setFixedWidth(100)
+            col = QVBoxLayout(w1)
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(8)
+            row1 = QHBoxLayout()
+            row1.setSpacing(8)
+            row1.addWidget(mode_label)
+            row1.addWidget(mode_combo)
+            row1.addWidget(port_label)
+            row1.addWidget(port_combo, 1)
+            row1.addWidget(refresh_btn)
+            row2 = QHBoxLayout()
+            row2.setSpacing(8)
+            row2.addWidget(rate_label)
+            row2.addWidget(sample_rate_combo, 1)
+            row2.addWidget(connect_btn)
+            col.addLayout(row1)
+            col.addLayout(row2)
+        else:
+            row1 = QHBoxLayout()
+            row1.setSpacing(8)
+            row1.addWidget(mode_label)
+            row1.addWidget(mode_combo)
+            row1.addWidget(port_label)
+            row1.addWidget(port_combo)
+            row1.addWidget(refresh_btn)
+            row1.addWidget(rate_label)
+            row1.addWidget(sample_rate_combo)
+            row1.addStretch()
+            row1.addWidget(connect_btn)
+            w1.setLayout(row1)
         card.add_widget(w1)
 
         card.expandAni.valueChanged.connect(self._sync_conn_card_height)
@@ -6665,8 +6752,11 @@ class ChannelPanelMixin:
         card_layout.setSpacing(10)
         self._conn_card_layout = card_layout
 
-        card_layout.addWidget(CaptionLabel(
-            "每路连接可单独选择串口/模拟器与曲线颜色，多路数据同图叠加对比"))
+        conn_hint = CaptionLabel(
+            "每路连接可单独选择串口/模拟器与曲线颜色，多路数据同图叠加对比")
+        # 窄栏（双栏布局左栏）里必须换行，否则长句会被裁掉
+        conn_hint.setWordWrap(True)
+        card_layout.addWidget(conn_hint)
 
         self.channels_container = QWidget()
         self.channels_layout = QVBoxLayout(self.channels_container)
@@ -6707,7 +6797,12 @@ class ChannelPanelMixin:
             data_layout.addWidget(widget)
 
         self.stats_label = CaptionLabel(stats_text)
-        data_layout.addWidget(self.stats_label)
+        self._stats_external = bool(getattr(self, '_compact_channels', False))
+        if not self._stats_external:
+            data_layout.addWidget(self.stats_label)
+        # 窄栏（_compact_channels）下统计行不放进卡片：FluentCard 的高度在
+        # 构造时就按 sizeHint 固定，多通道统计文本换行变高后会被裁切。
+        # 调用方负责把 self.stats_label 放到页面布局里（见各模块 _build_live_page）。
 
         self.card_data = FluentCard("实时数据", content, expanded=True,
                                     icon=FluentIcon.HISTORY)
@@ -6839,14 +6934,22 @@ class ChannelPanelMixin:
         return self.kernel.command(action, params)
 
     def _set_collect_enabled(self, enabled):
-        """连接/断开时同步合并按钮与浮动栏按钮的可用性。"""
+        """连接/断开时同步合并按钮与浮动栏按钮的可用性。
+
+        float_collect_btn 只在启用了图表全屏浮层的模块里存在（双栏布局
+        已取消全屏），没有时跳过即可。
+        """
         self.collect_btn.setEnabled(enabled)
-        self.float_collect_btn.setEnabled(enabled)
+        float_btn = getattr(self, 'float_collect_btn', None)
+        if float_btn is not None:
+            float_btn.setEnabled(enabled)
 
     def _refresh_collect_btn(self):
         """合并按钮与浮动栏按钮：文案随采集状态切换。"""
         update_collect_btn(self.collect_btn, self._collecting)
-        update_collect_btn(self.float_collect_btn, self._collecting)
+        float_btn = getattr(self, 'float_collect_btn', None)
+        if float_btn is not None:
+            update_collect_btn(float_btn, self._collecting)
 
     def _total_points(self):
         return sum(max(len(ch.time_data), len(self.kernel.channel_values(ch)))

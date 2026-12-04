@@ -17,13 +17,14 @@ import os
 import importlib.util
 from datetime import datetime
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QScrollArea,
+    QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget, QSplitter,
 )
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from qfluentwidgets import (
-    PushButton, ComboBox, TitleLabel,
-    BodyLabel, SwitchButton, FluentIcon as FIF,
+    PushButton, ComboBox, TitleLabel, SubtitleLabel, PrimaryPushButton,
+    SegmentedWidget, SmoothScrollArea, BodyLabel, CaptionLabel, SwitchButton,
+    FluentIcon as FIF,
 )
 # 数字框必须用 core_ui 的修复版：库原生 SpinBox 的文字区未加入布局，
 # 宽度恒为 1px，表现为「只有上下箭头、看不到数字」
@@ -46,13 +47,15 @@ from core_ui import (
     sync_kernel_channels,
     fluent_message_box,
     ChannelPanelMixin,
-    FlowFixedWidth,
+    ChartPanel,
+    ExpandableTextEdit,
+    FlowWrapBox,
+    SafeFlowLayout,
     card_style,
     FluentCard,
-    SafeFlowLayout,
     scroll_area_style,
     page_bg_style,
-    set_action_button_width,
+    update_collect_btn,
 )
 
 log = get_logger("voltage_sensor")
@@ -165,43 +168,263 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         """格式化显示（委托内核）"""
         return self.kernel.format_voltage(voltage_v)
 
+# ------------------------------------------------------------------
+    # 页面骨架：双栏（左：设置/数据 切换 + 独立滚动，右：图表铺满）
+    # ------------------------------------------------------------------
+
     def init_ui(self):
+        """双栏布局：左栏调参数/看数据，右栏图表铺满。
+
+        - 左栏「设置 / 数据」用内嵌 qfluentwidgets 原生 SegmentedWidget 切换，
+          开始采集后自动切到「数据」页
+        - 左栏窄，通道子卡与实时行改用紧凑排布（_compact_channels）
+        - 图表区不再有全屏按钮（全屏功能已取消）
+        """
+        # 左栏是窄栏：通道子卡两行排布、实时行竖排、统计行挪到卡片外
+        self._compact_channels = True
+
+        # 图表控件先建：左栏「数据」页要放它的拟合/离群点分析面板
+        self.chart = ChartPanel()
+        self.chart.set_ai_data_provider(self._ai_data)
+        self.chart.setMinimumHeight(240)
+
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet(scroll_area_style())
-
-        content = QWidget()
-        content.setStyleSheet(page_bg_style())
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(24, 20, 24, 24)
-        layout.setSpacing(16)
+        page = QWidget()
+        page.setStyleSheet(page_bg_style())
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(20, 16, 20, 16)
+        outer.setSpacing(12)
 
         # 页面标题：用 TitleLabel 自动适配主题
         title = TitleLabel("电压")
-        layout.addWidget(title)
+        outer.addWidget(title)
 
-        # ========== 卡片1：连接控制（可折叠，参考电学综合多连接面板样式） ==========
+        # 可拖动分栏：默认左侧 420px，右侧图表吃掉剩余宽度
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(10)
+        self.splitter.addWidget(self._build_left_column())
+        self.splitter.addWidget(self._build_chart_panel())
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([460, 820])
+        outer.addWidget(self.splitter, 1)
+
+        main_layout.addWidget(page)
+        self._start_kernel_timers()
+
+    # ------------------------------------------------------------------
+    # 左栏：设置 / 数据 两页
+    # ------------------------------------------------------------------
+
+    def _build_left_column(self):
+        """左栏：顶部「设置/数据」切换 + 下方两页（各自独立滚动）。"""
+        left = QWidget()
+        left.setMinimumWidth(450)
+        v = QVBoxLayout(left)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(10)
+
+        # 内嵌组件库原生 SegmentedWidget：选中项白底圆角 + 下方蓝色短条，
+        # 颜色跟随主题色，亮暗切换自动生效
+        self.mode_switch = SegmentedWidget()
+        self.mode_switch.addItem('settings', '设置')
+        self.mode_switch.addItem('live', '数据')
+        self.mode_switch.currentItemChanged.connect(self._on_mode_switched)
+        v.addWidget(self.mode_switch)
+
+        self.left_stack = QStackedWidget()
+        self.left_stack.addWidget(self._build_settings_page())
+        self.left_stack.addWidget(self._build_live_page())
+        v.addWidget(self.left_stack, 1)
+
+        self.mode_switch.setCurrentItem('settings')
+        return left
+
+    def _as_scroll(self, host):
+        """把左栏某一页包进独立滚动区（Fluent 平滑滚动条，非系统滑条）。"""
+        scroll = SmoothScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet(scroll_area_style())
+        scroll.setWidget(host)
+        return scroll
+
+    def _build_settings_page(self):
+        """左栏「设置」页：连接控制 + ADC 与电路参数。"""
+        host = QWidget()
+        host.setStyleSheet(page_bg_style())
+        pl = QVBoxLayout(host)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(12)
+
+        # ========== 卡片1：连接控制（可折叠，多路子卡布局） ==========
         self._build_conn_card(
-            layout,
+            pl,
             "增加一路 ESP32 连接：\n"
             "每路可单独选择「有线串口 / 模拟器」，单独连接/断开，\n"
             "单独换曲线颜色；多路数据叠加画在同一张图上")
 
-        # ========== 卡片2：ADC 与电路参数（可折叠） ==========
-        card_adc_content = QWidget()
-        card_adc_content.setObjectName("card")
-        card_adc_content.setStyleSheet(card_style())
-        adc_card_layout = QVBoxLayout(card_adc_content)
-        adc_card_layout.setContentsMargins(20, 4, 20, 16)
-        adc_card_layout.setSpacing(12)
+        # ========== 卡片2：ADC 与电路参数（可折叠，按连接独立） ==========
+        pl.addWidget(self._build_adc_card())
+        pl.addStretch(1)
+        return self._as_scroll(host)
 
+    def _build_live_page(self):
+        """左栏「数据」页：实时数据（每路一块）+ 统计 + 数据记录。"""
+        host = QWidget()
+        host.setStyleSheet(page_bg_style())
+        vl = QVBoxLayout(host)
+        vl.setContentsMargins(0, 0, 0, 0)
+        vl.setSpacing(12)
+
+        # ========== 卡片：实时数据（每路一块，块间留白） ==========
+        self._build_data_card()
+        self._live_layout.setSpacing(12)
+        vl.addWidget(self.card_data)
+
+        # 统计行：窄栏下不放进卡片（FluentCard 高度构造时即固定，
+        # 多通道统计文本换行变高会被裁切），放到卡片下方随文本自适应
+        if getattr(self, '_stats_external', False):
+            self.stats_label.setWordWrap(True)
+            vl.addWidget(self.stats_label)
+
+        # ========== 卡片：数据记录（固定展开，不再做展开/收起） ==========
+        self.data_text = ExpandableTextEdit()
+        # 隐藏文本区自带的「数据记录 / 展开收起」标题行——卡片已给出标题
+        self.data_text.set_embedded_mode(True)
+        # 窄栏里不让最长一行把卡片顶宽，超出宽度走横向滚动
+        self.data_text.set_auto_reserve_width(False)
+        # 一行日志比栏宽长，换行显示避免右侧被裁掉
+        self.data_text.set_wrap_lines(True)
+        self.data_text.setMinimumHeight(168)
+        vl.addWidget(FluentCard("数据记录", self.data_text, expanded=True,
+                                icon=FIF.DOCUMENT))
+
+        # ========== 拟合 / 离群点剔除（Fluent 原生可折叠卡片，默认收起） ==========
+        # 面板本身按窄栏纵向排布设计，放左栏「数据」页
+        panel = self.chart.get_analysis_panel()
+        self.analysis_card = FluentCard("拟合与离群点", panel, expanded=False,
+                                        icon=FIF.EDIT)
+        # 拟合注解会随拟合方式换行，换行后卡片高度需要重算，否则底部被裁切
+        for combo in panel.findChildren(ComboBox):
+            combo.currentIndexChanged.connect(self._refresh_analysis_height)
+        vl.addWidget(self.analysis_card)
+
+        vl.addStretch(1)
+        return self._as_scroll(host)
+
+    # ------------------------------------------------------------------
+    # 右栏：图表 + 数据控制区
+    # ------------------------------------------------------------------
+
+    def _build_chart_panel(self):
+        """右栏：图表卡片（标题 + 数据控制区 + 通道勾选 + 图表，直接铺满）。
+
+        不做折叠：整栏只有图表，折叠后只剩一片空白。
+        """
+        content = QWidget()
+        content.setObjectName("card")
+        content.setStyleSheet(card_style())
+        v = QVBoxLayout(content)
+        v.setContentsMargins(16, 10, 16, 12)
+        v.setSpacing(10)
+
+        # 标题行 + 数据控制区：开始/停止二合一 + 保存数据 + 清除数据
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title_row.addWidget(SubtitleLabel("图表"))
+        title_row.addStretch()
+
+        self.collect_btn = PrimaryPushButton("开始采集")
+        self.collect_btn.setFixedHeight(32)
+        update_collect_btn(self.collect_btn, False)
+        self.collect_btn.clicked.connect(self.toggle_collection)
+        self.collect_btn.setEnabled(False)
+        title_row.addWidget(self.collect_btn)
+
+        self.save_btn = PushButton("保存数据")
+        self.save_btn.setFixedHeight(32)
+        self.save_btn.clicked.connect(self.save_data)
+        self.save_btn.setEnabled(False)
+        title_row.addWidget(self.save_btn)
+
+        self.clear_btn = PushButton("清除数据")
+        self.clear_btn.setFixedHeight(32)
+        self.clear_btn.clicked.connect(self.clear_data)
+        title_row.addWidget(self.clear_btn)
+
+        v.addLayout(title_row)
+
+        # 通道显示勾选（仅影响图表显示；采集/统计/保存不受影响）
+        self._visibility_flow = SafeFlowLayout(isTight=True)
+        self._visibility_flow.setHorizontalSpacing(14)
+        self._visibility_flow.setVerticalSpacing(4)
+        self._visibility_container = FlowWrapBox(self._visibility_flow)
+        v.addWidget(self._visibility_container)
+
+        # 图表（在 init_ui 里已建好，分析面板挂在左栏「数据」页）
+        v.addWidget(self.chart, 1)
+
+        self.card_chart = content
+        return content
+
+    # ------------------------------------------------------------------
+    # 左栏页面切换 / 定时器
+    # ------------------------------------------------------------------
+
+    def _on_mode_switched(self, route_key):
+        """「设置 / 数据」切换：第 0 页设置、第 1 页数据。"""
+        stack = getattr(self, 'left_stack', None)
+        if stack is not None:
+            stack.setCurrentIndex(0 if route_key == 'settings' else 1)
+
+    def _switch_mode(self, route_key):
+        """切到左栏指定页（开始采集后自动跳到「数据」页）。"""
+        sw = getattr(self, 'mode_switch', None)
+        if sw is None:
+            return
+        if sw.currentRouteKey() == route_key:
+            self._on_mode_switched(route_key)
+        else:
+            sw.setCurrentItem(route_key)
+
+    def _refresh_analysis_height(self, *_args):
+        """拟合方式切换后重算分析卡高度（注解换行会改变内容高度）。"""
+        card = getattr(self, 'analysis_card', None)
+        if card is not None:
+            QTimer.singleShot(0, card.refresh_height)
+
+    def _start_kernel_timers(self):
+        """启动图表刷新与内核事件消费定时器（替代 _finish_page）。"""
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.update_chart)
+        self.timer.start(100)
+
+        self._events = self.kernel.subscribe()
+        self._event_timer = QTimer(self)
+        self._event_timer.timeout.connect(self._drain_kernel_events)
+        self._event_timer.start(50)
+
+    # ------------------------------------------------------------------
+    # 参数卡：ADC 与电路参数（窄栏竖排）
+    # ------------------------------------------------------------------
+
+    def _build_adc_card(self):
+        """ADC 与电路参数卡：窄栏里每行只放一组控件，避免横向被裁切。"""
+        content = QWidget()
+        content.setObjectName("card")
+        content.setStyleSheet(card_style())
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(20, 4, 20, 16)
+        lay.setSpacing(10)
+
+        # ---- ADC 位数 ----
         bits_row = QHBoxLayout()
-        bits_row.setSpacing(10)
+        bits_row.setSpacing(8)
         bits_row.addWidget(BodyLabel("ADC 位数:"))
         self.adc_bits_combo = ComboBox()
         self.adc_bits_combo.addItems([
@@ -218,38 +441,49 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         bits_map = {0: 8, 1: 10, 2: 12, 3: 14, 4: 16, 5: 18, 6: 20, 7: 22, 8: 24}
         self.adc_bits_combo.setCurrentIndex(bits_map.get(self.adc_bits, 2))
         self.adc_bits_combo.currentIndexChanged.connect(self.on_adc_bits_changed)
+        # 不给拉伸：按最长项取自然宽度，避免下拉框铺满整行
         bits_row.addWidget(self.adc_bits_combo)
-
-        bits_row.addWidget(BodyLabel("参考电压: 3.3V"))
-        self.range_label = BodyLabel(f"量程: -{self.VREF:.2f}V~+{self.VREF:.2f}V")
-        self.range_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        bits_row.addWidget(self.range_label)
         bits_row.addStretch()
-        adc_card_layout.addLayout(bits_row)
+        lay.addLayout(bits_row)
 
-        # HX711 模式行：仅在 ADC 位数=24 时显示（用容器包裹便于整体显隐）
+        ref_label = CaptionLabel("内置 ADC 参考电压 3.3 V")
+        lay.addWidget(ref_label)
+
+        self.range_label = BodyLabel(
+            f"量程: -{self.VREF:.2f}V~+{self.VREF:.2f}V")
+        self.range_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        lay.addWidget(self.range_label)
+
+        # ---- HX711 模式行：仅 ADC 位数=24 时显示（容器包裹便于整体显隐） ----
         self.hx711_panel = QWidget()
-        hx711_row = QHBoxLayout(self.hx711_panel)
-        hx711_row.setContentsMargins(0, 0, 0, 0)
-        hx711_row.setSpacing(10)
+        hx_box = QVBoxLayout(self.hx711_panel)
+        hx_box.setContentsMargins(0, 0, 0, 0)
+        hx_box.setSpacing(6)
+
+        hx_row = QHBoxLayout()
+        hx_row.setSpacing(8)
         # 该版本 SwitchButton 无描述文字（setText 只改 On/Off 标签），
         # 描述用独立标签放在开关旁
         self.hx711_check = SwitchButton()
-        hx711_row.addWidget(self.hx711_check)
-        hx711_row.addWidget(BodyLabel("HX711 模式（24位有符号）"))
-        self.hx711_check.setChecked(self.hx711_mode)
-        self.hx711_check.setToolTip("启用后按 HX711 有符号 24 位 + AVDD/Gain 换算电压\n通道A=增益128，通道B=增益32")
-        self.hx711_check.checkedChanged.connect(self.on_hx711_mode_changed)
-        hx711_row.addWidget(self.hx711_check)
+        hx_row.addWidget(self.hx711_check)
+        hx_row.addWidget(BodyLabel("HX711 模式（24位有符号）"), 1)
+        hx_box.addLayout(hx_row)
 
-        hx711_row.addWidget(BodyLabel("AVDD:"))
+        self.hx711_check.setChecked(self.hx711_mode)
+        self.hx711_check.setToolTip(
+            "启用后按 HX711 有符号 24 位 + AVDD/Gain 换算电压\n"
+            "通道A=增益128，通道B=增益32")
+        self.hx711_check.checkedChanged.connect(self.on_hx711_mode_changed)
+
+        avdd_row = QHBoxLayout()
+        avdd_row.setSpacing(8)
+        avdd_row.addWidget(BodyLabel("AVDD:"))
         self.hx711_avdd_spin = DoubleSpinBox()
         self.hx711_avdd_spin.setRange(2.7, 5.5)
         self.hx711_avdd_spin.setDecimals(2)
         self.hx711_avdd_spin.setSingleStep(0.1)
         self.hx711_avdd_spin.setValue(self.hx711_avdd)
         self.hx711_avdd_spin.setSuffix(" V")
-        self.hx711_avdd_spin.setMinimumWidth(90)
         # AVDD 是 HX711 的模拟电源引脚电压，同时充当 ADC 参考电压，直接决定换算结果
         self.hx711_avdd_spin.setToolTip(
             "AVDD：HX711 模拟电源引脚上的电压（2.6–5.5V）。它同时是 ADC 的参考电压，"
@@ -259,33 +493,41 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
         )
         self.hx711_avdd_spin.valueChanged.connect(self.on_hx711_avdd_changed)
         self.hx711_avdd_spin.setEnabled(self.hx711_mode)
-        hx711_row.addWidget(self.hx711_avdd_spin)
+        avdd_row.addWidget(self.hx711_avdd_spin, 1)
+        hx_box.addLayout(avdd_row)
 
-        hx711_row.addWidget(BodyLabel("通道:"))
+        hx_ch_row = QHBoxLayout()
+        hx_ch_row.setSpacing(8)
+        hx_ch_row.addWidget(BodyLabel("通道:"))
         self.hx711_channel_combo = ComboBox()
         self.hx711_channel_combo.addItems(["B (增益 32, ±80mV)", "A (增益 128, ±20mV)"])
         self.hx711_channel_combo.setCurrentIndex(0 if self.hx711_channel == 'B' else 1)
         self.hx711_channel_combo.currentIndexChanged.connect(self.on_hx711_channel_changed)
         self.hx711_channel_combo.setEnabled(self.hx711_mode)
-        hx711_row.addWidget(self.hx711_channel_combo)
+        hx_ch_row.addWidget(self.hx711_channel_combo, 1)
+        hx_box.addLayout(hx_ch_row)
 
-        hx711_row.addStretch()
-        adc_card_layout.addWidget(self.hx711_panel)
+        lay.addWidget(self.hx711_panel)
         # 仅 24 位时显示 HX711 选项；非 24 位时自动取消勾选
         self.hx711_panel.setVisible(self.adc_bits == 24)
         if self.adc_bits != 24 and self.hx711_mode:
             self.hx711_check.setChecked(False)
 
-        # ADS1115 模式行：仅在 ADC 位数=16 时显示
+        # ---- ADS1115 模式行：仅 ADC 位数=16 时显示 ----
         # TI ADS1115：16位有符号补码 + 6档PGA + 4单端/2差分 MUX，I2C 接口
         # 数据手册 SBAS444E
         self.ads1115_panel = QWidget()
-        ads1115_row = QHBoxLayout(self.ads1115_panel)
-        ads1115_row.setContentsMargins(0, 0, 0, 0)
-        ads1115_row.setSpacing(10)
+        ads_box = QVBoxLayout(self.ads1115_panel)
+        ads_box.setContentsMargins(0, 0, 0, 0)
+        ads_box.setSpacing(6)
+
+        ads_row = QHBoxLayout()
+        ads_row.setSpacing(8)
         self.ads1115_check = SwitchButton()
-        ads1115_row.addWidget(self.ads1115_check)
-        ads1115_row.addWidget(BodyLabel("ADS1115 模式（16位有符号补码）"))
+        ads_row.addWidget(self.ads1115_check)
+        ads_row.addWidget(BodyLabel("ADS1115 模式（16位有符号补码）"), 1)
+        ads_box.addLayout(ads_row)
+
         self.ads1115_check.setChecked(self.ads1115_mode)
         self.ads1115_check.setToolTip(
             "TI ADS1115 16位 I2C ADC\n"
@@ -295,145 +537,127 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
             "4路单端或2路差分输入（MUX）"
         )
         self.ads1115_check.checkedChanged.connect(self.on_ads1115_mode_changed)
-        ads1115_row.addWidget(self.ads1115_check)
 
-        ads1115_row.addWidget(BodyLabel("PGA:"))
+        pga_row = QHBoxLayout()
+        pga_row.setSpacing(8)
+        pga_row.addWidget(BodyLabel("PGA:"))
         self.ads1115_pga_combo = ComboBox()
         self.ads1115_pga_combo.addItems(list(self.ADS1115_PGA_RANGES.keys()))
         self.ads1115_pga_combo.setCurrentText(self.ads1115_pga)
         self.ads1115_pga_combo.currentIndexChanged.connect(self.on_ads1115_pga_changed)
         self.ads1115_pga_combo.setEnabled(self.ads1115_mode)
-        ads1115_row.addWidget(self.ads1115_pga_combo)
+        pga_row.addWidget(self.ads1115_pga_combo, 1)
+        ads_box.addLayout(pga_row)
 
-        ads1115_row.addWidget(BodyLabel("通道:"))
+        ads_ch_row = QHBoxLayout()
+        ads_ch_row.setSpacing(8)
+        ads_ch_row.addWidget(BodyLabel("通道:"))
         self.ads1115_channel_combo = ComboBox()
         self.ads1115_channel_combo.addItems(self.ADS1115_CHANNELS)
         self.ads1115_channel_combo.setCurrentText(self.ads1115_channel)
         self.ads1115_channel_combo.currentIndexChanged.connect(self.on_ads1115_channel_changed)
         self.ads1115_channel_combo.setEnabled(self.ads1115_mode)
-        ads1115_row.addWidget(self.ads1115_channel_combo)
+        ads_ch_row.addWidget(self.ads1115_channel_combo, 1)
+        ads_box.addLayout(ads_ch_row)
 
-        ads1115_row.addStretch()
-        adc_card_layout.addWidget(self.ads1115_panel)
+        lay.addWidget(self.ads1115_panel)
         # 仅 16 位时显示 ADS1115 选项；非 16 位时自动取消勾选
         self.ads1115_panel.setVisible(self.adc_bits == 16)
         if self.adc_bits != 16 and self.ads1115_mode:
             self.ads1115_check.setChecked(False)
 
-        # 紧凑流式布局：按控件自然宽度排列，宽度不够时自动换行。
-        # 不用 AdaptiveFlowLayout——那是等宽卡片网格布局，会把每个控件
-        # 拉成同一列宽，标签与输入框之间出现大片空白
-        params_row = SafeFlowLayout(isTight=True)
-        params_row.setHorizontalSpacing(10)
-        params_row.setVerticalSpacing(8)
-
-        # 分压比/放大倍数解释文字（原为常显灰色小字，现改为悬停 tooltip 显示）
+        # ---- 分压比 / 放大倍数 ----
         params_hint_text = ("分压比 = (R1+R2)/R2，用于还原分压前的原始电压；\n"
                             "放大倍数 = 运放增益，用于还原放大前的信号电压")
 
+        div_row = QHBoxLayout()
+        div_row.setSpacing(8)
         divider_label = BodyLabel("分压比 (R1+R2)/R2:")
         divider_label.setToolTip(params_hint_text)
-        params_row.addWidget(divider_label)
+        div_row.addWidget(divider_label)
         self.divider_spin = DoubleSpinBox()
         self.divider_spin.setRange(1.0, 1000.0)
         self.divider_spin.setDecimals(2)
         self.divider_spin.setSingleStep(0.1)
         self.divider_spin.setValue(self.divider_ratio)
         self.divider_spin.setSuffix(" x")
-        # 固定宽度（不能用默认宽输入框，否则两个数字框占掉整行，把后面的
-        # 「显示单位/去皮」挤换行）。FlowLayout 按 sizeHint 排版，故用
-        # FlowFixedWidth 容器锁定排版宽度。
-        # 宽度按最长内容 "1000.00 x" 定：文字区约 84px + 左内边距 8 +
-        # 两个箭头 62 + 间隙/右边距 8 ≈ 162，取 164。此前写 136 时文字区
-        # 只剩 57px，"1.00 x" 会被截断。
-        _spin_w = 164
-        self.divider_spin.setFixedWidth(_spin_w)
         self.divider_spin.setFixedHeight(36)
         self.divider_spin.setToolTip(params_hint_text)
         self.divider_spin.valueChanged.connect(self.on_divider_changed)
-        params_row.addWidget(FlowFixedWidth(self.divider_spin, _spin_w))
+        # 固定宽度（"1000.00 x" 需要约 164px，见 core_ui 数字框修复说明）
+        self.divider_spin.setFixedWidth(164)
+        div_row.addWidget(self.divider_spin)
+        div_row.addStretch()
+        lay.addLayout(div_row)
 
+        amp_row = QHBoxLayout()
+        amp_row.setSpacing(8)
         amp_label = BodyLabel("放大倍数:")
         amp_label.setToolTip(params_hint_text)
-        params_row.addWidget(amp_label)
+        amp_row.addWidget(amp_label)
         self.amp_spin = DoubleSpinBox()
         self.amp_spin.setRange(0.01, 1000.0)
         self.amp_spin.setDecimals(2)
         self.amp_spin.setSingleStep(0.1)
         self.amp_spin.setValue(self.amp_ratio)
         self.amp_spin.setSuffix(" x")
-        # 同上：固定宽度，避免与分压比一起把参数行撑爆导致换行
-        self.amp_spin.setFixedWidth(_spin_w)
         self.amp_spin.setFixedHeight(36)
         self.amp_spin.setToolTip(params_hint_text)
         self.amp_spin.valueChanged.connect(self.on_amp_changed)
-        params_row.addWidget(FlowFixedWidth(self.amp_spin, _spin_w))
+        self.amp_spin.setFixedWidth(164)
+        amp_row.addWidget(self.amp_spin)
+        amp_row.addStretch()
+        lay.addLayout(amp_row)
 
-        self.actual_range_label = BodyLabel(f"实际量程: -{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V~+{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V")
+        self.actual_range_label = BodyLabel(
+            f"实际量程: -{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V"
+            f"~+{self.VREF * self.divider_ratio / self.amp_ratio:.2f}V")
         self.actual_range_label.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        params_row.addWidget(self.actual_range_label)
+        lay.addWidget(self.actual_range_label)
 
-        # 显示单位与去皮并入本行（原各占一行，现合并减少总行数）
-        params_row.addWidget(BodyLabel("显示单位:"))
+        # ---- 显示单位 ----
+        unit_row = QHBoxLayout()
+        unit_row.setSpacing(8)
+        unit_row.addWidget(BodyLabel("显示单位:"))
         self.unit_combo = ComboBox()
         self.unit_combo.addItems(["千伏 (kV)", "伏 (V)", "毫伏 (mV)"])
         unit_map = {'kV': 0, 'V': 1, 'mV': 2}
         self.unit_combo.setCurrentIndex(unit_map.get(self.current_unit, 1))
         self.unit_combo.currentIndexChanged.connect(self.on_unit_changed)
-        params_row.addWidget(self.unit_combo)
+        unit_row.addWidget(self.unit_combo)
+        unit_row.addStretch()
+        lay.addLayout(unit_row)
 
-        params_row.addWidget(BodyLabel("去皮:"))
+        # ---- 去皮（状态一行 + 按钮整行，窄栏下不挤） ----
+        tare_row = QHBoxLayout()
+        tare_row.setSpacing(8)
+        tare_row.addWidget(BodyLabel("去皮:"))
         self.tare_status_label = BodyLabel("未启用")
         self.tare_status_label.setStyleSheet("color: #888; font-weight: bold;")
-        params_row.addWidget(self.tare_status_label)
+        tare_row.addWidget(self.tare_status_label, 1)
+        lay.addLayout(tare_row)
 
-        self.tare_btn = PushButton("去皮")
+        self.tare_btn = PushButton("去皮（取最近 10 点均值为零点）")
         self.tare_btn.setFixedHeight(36)
-        set_action_button_width(self.tare_btn)
-        # 原生 Fluent 按钮外观，不设 QSS（随主题白底黑字 / 深底白字）
-        self.tare_btn.setToolTip("取最近 10 个采样点的平均值作为零点，从测量值中扣除。\n"
-                                 "随时可点（不必先开始采集，连上设备有数据即可）。\n"
-                                 "可反复点击重新归零；多路连接时对有数据流入的通道分别去皮（各路零点独立）。")
+        self.tare_btn.setToolTip(
+            "取最近 10 个采样点的平均值作为零点，从测量值中扣除。\n"
+            "随时可点（不必先开始采集，连上设备有数据即可）。\n"
+            "可反复点击重新归零；多路连接时对有数据流入的通道分别去皮（各路零点独立）。")
         self.tare_btn.clicked.connect(self.tare_now)
         self.tare_btn.setEnabled(False)
-        params_row.addWidget(self.tare_btn)
-        adc_card_layout.addLayout(params_row)
-        # 供 _reflow_adc_params 在文案变化后立即重排（FlowLayout 不会
-        # 因子控件 sizeHint 变化自动重排）
-        self.params_flow = params_row
+        lay.addWidget(self.tare_btn)
 
-        card_adc = FluentCard("ADC 与电路参数", card_adc_content, expanded=True, icon=FIF.SETTING)
-        self.card_adc = card_adc
+        card = FluentCard("ADC 与电路参数", content, expanded=True, icon=FIF.SETTING)
+        self.card_adc = card
         # header 右侧：「当前连接」下拉——ADC 参数按路独立，切换后编辑所选路
         self._active_channel_combo = ComboBox()
-        self._active_channel_combo.setMinimumWidth(110)
+        self._active_channel_combo.setMinimumWidth(100)
         self._active_channel_combo.setToolTip(
             "ADC 与电路参数按连接独立设置：\n切换后下方控件显示并编辑所选连接的参数")
         self._active_channel_combo.currentIndexChanged.connect(
             self._on_active_channel_changed)
-        card_adc.add_header_widget(self._active_channel_combo)
-        layout.addWidget(card_adc)
-
-        # ========== 卡片3：实时数据（可折叠，每路一行同屏显示） ==========
-        self._build_data_card()
-        layout.addWidget(self.card_data)
-
-        # 隐藏摘要标签：**不加入可见布局**——多路时单一汇总位会被各路
-        # 数据轮流抢占（用户实测反馈），可见区只保留每路一行的实时明细。
-        # 它的唯一职责是全屏浮动面板折叠态摘要（FloatingDataPanel 依赖
-        # .text() 读文本，不 reparent 不要求可见），内容 = 最新活动一路。
-        self.current_voltage_label = BodyLabel("--.- V")
-        self.current_voltage_label.setFont(QFont("Cascadia Code", 14, QFont.Weight.Bold))
-        self.current_voltage_label.setStyleSheet("color: #0078d4;")
-        self.current_voltage_label.setParent(self)
-        self.current_voltage_label.hide()
-
-        # ========== 卡片4：图表 + 数据记录（可折叠） ==========
-        self._build_chart_card(layout, "电压-时间曲线", self.current_voltage_label)
-
-        # ========== 卡片5：操作按钮（可折叠） ==========
-        self._build_action_card(layout)
-        self._finish_page(layout, scroll, content, main_layout)
+        card.add_header_widget(self._active_channel_combo)
+        return card
 
     # ---- ADC 参数按路独立：当前选中路辅助 ----
     ADC_BITS_INDEX = {8: 0, 10: 1, 12: 2, 14: 3, 16: 4, 18: 5, 20: 6, 22: 7, 24: 8}
@@ -728,13 +952,8 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
 
 
     def _refresh_summary_text(self):
-        """隐藏摘要标签取「最近一路有数据的通道」最新值（供全屏折叠摘要）。"""
-        for ch in reversed(self.channels):
-            if ch.voltage_data:
-                self.current_voltage_label.setText(
-                    f"{ch.name}: {self.format_voltage(ch.voltage_data[-1])} {self.current_unit}")
-                return
-        self.current_voltage_label.setText(f"--.- {self.current_unit}")
+        """摘要标签只为全屏浮动面板服务；本模块已取消全屏，走公共空实现。"""
+        return
 
 
 
@@ -770,27 +989,21 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
                      if getattr(ch, 'connected', False)))
         self._refresh_collect_btn()
         self.save_btn.setEnabled(False)
-        self.current_voltage_label.setText("电压: 采集中...")
         for ch in self.channels:
             live = self._live_rows.get(ch.id)
             if live:
                 live['raw_label'].setText(f"{ch.name} ADC: 采集中...")
+        # 开始采集后自动切到「数据」页（左栏），不用再手点
+        self._switch_mode('live')
 
 
     def _apply_stopped_ui(self):
-        """采集已停止：刷新按钮与汇总标签。"""
+        """采集已停止：刷新按钮与保存可用性。"""
         self._collecting = False
         self._refresh_collect_btn()
         total = sum(len(ch.voltage_data) for ch in self.channels)
         self.save_btn.setEnabled(total > 0)
         log.info("停止采集，共 %d 个数据点", total)
-        if total > 0:
-            # 汇总标签显示数据最多通道的均值
-            main = max(self.channels, key=lambda c: len(c.voltage_data))
-            if main.voltage_data:
-                avg_v = np.mean(main.voltage_data)
-                self.current_voltage_label.setText(
-                    f"{main.name} 均值: {self.format_voltage(avg_v)} {self.current_unit}")
 
     # ------------------------------------------------------------------
     # 内核事件 → UI（QTimer 在 GUI 线程消费，避免后台线程直接碰 QWidget）
@@ -816,9 +1029,6 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
                     f"{self.format_voltage(value)} {unit}")
                 live['vadc_label'].setText(
                     f"ADC端电压: {self.format_voltage(v_adc)} {unit}")
-            # 隐藏摘要标签记最新活动的一路（仅供全屏浮动面板折叠态摘要读取）
-            self.current_voltage_label.setText(
-                f"{ch.name}: {self.format_voltage(value)} {unit}")
             return
 
         if kind == EVENT_SAMPLE_RECORDED and ch is not None:
@@ -952,7 +1162,6 @@ class VoltageSensorWidget(ChannelPanelMixin, QWidget):
                 live['voltage_label'].setText(f"--.- {self.current_unit}")
                 live['raw_label'].setText(f"{ch.name} ADC: ------")
                 live['vadc_label'].setText(f"ADC端电压: --.- {self.current_unit}")
-        self.current_voltage_label.setText(f"--.- {self.current_unit}")
         self.stats_label.setText("统计信息: 暂无数据")
         self.chart.clear_chart()
         self.save_btn.setEnabled(False)
