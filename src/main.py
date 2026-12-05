@@ -926,13 +926,17 @@ class HomePageWidget(QWidget):
 # ============================================================
 # 自由软件声明（「项目信息」卡片与设置页共用，Fluent 原生 InfoBar）
 # ============================================================
-def build_free_software_infobar(parent):
+def build_free_software_infobar(parent, pixel_size=None):
     """构建自由软件声明条：红色背景 + 信息 i 图标的常驻 InfoBar。
 
     duration=-1 不自动消失；position=NONE 由调用方嵌入布局而非浮动弹出。
     点 × 走原生 close → deleteLater，仅本次会话/当前弹窗隐藏；不写任何
     配置，下次启动（或下次打开弹窗）重新创建，声明依旧显示。
     正文用纯文本：InfoBar 按字符宽度自动换行，不能传富文本 HTML。
+
+    pixel_size：标题与正文的字号（正文 = 该值，标题 = 该值 + 1）。
+    传 None 用 Fluent 默认字号（设置页）；「项目信息」弹窗传入更小的
+    值，避免声明条在窄弹窗里显得过大。
     """
     notice = InfoBar(
         InfoBarIcon.ERROR, "自由软件声明",
@@ -957,6 +961,13 @@ def build_free_software_infobar(parent):
             label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    # 可选字号覆盖：标题比正文大一档，保持层次又不至于在窄弹窗里显得过大
+    if pixel_size:
+        for label, size in ((notice.titleLabel, pixel_size + 1),
+                            (notice.contentLabel, pixel_size)):
+            font = label.font()
+            font.setPixelSize(size)
+            label.setFont(font)
     # 移除 InfoBar 自带的 QGraphicsOpacityEffect：它只服务 duration>=0 的
     # 淡出动画，本声明条 duration=-1、点 × 直接 close→deleteLater，用不到。
     # 保留时它会与弹窗中心容器的投影特效（MessageBoxBase.setShadowEffect）
@@ -1027,6 +1038,9 @@ class ProjectInfoDialog(MessageBoxBase):
 
     #: 内容超出时的最大高度上限（小屏 / 高 DPI 时内部滚动，不撑破弹窗）
     MAX_SCROLL_H = 320
+
+    #: 声明条字号（正文 px；标题为 +1）。弹窗比设置页窄，用更小的字号
+    NOTICE_PIXEL_SIZE = 9
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1151,7 +1165,8 @@ class ProjectInfoDialog(MessageBoxBase):
         置于卡片顶部——这是最需要先被看到的一段；红色背景 + 信息 i 图标，
         随 Fluent 主题自动换色，无需手动刷新。
         """
-        self._notice = build_free_software_infobar(self.content)
+        self._notice = build_free_software_infobar(
+            self.content, pixel_size=self.NOTICE_PIXEL_SIZE)
         return self._notice
 
     def _build_tags(self):
@@ -1193,8 +1208,8 @@ class ProjectInfoDialog(MessageBoxBase):
             lambda _=False, u=url: self._copy_to_clipboard(u))
         row.addWidget(copy_btn)
 
-        # 访问按钮只放平台 logo（图标自带宽度差异，固定宽度会挤扁图标）
-        open_btn = PushButton(self.content)
+        # 访问按钮：平台 logo + 「访问」文字（纯图标辨识度低，用户看不出能点）
+        open_btn = PushButton("访问", self.content)
         open_btn.setFixedHeight(30)
         open_btn.setIcon(self._load_icon(svg, fallback))
         open_btn.setToolTip("在浏览器中打开 %s" % name)
