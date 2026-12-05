@@ -55,7 +55,7 @@ with _contextlib.redirect_stdout(_io.StringIO()):
         FluentWindow, FluentIcon as FIF, NavigationItemPosition,
         PushButton,
         ComboBox, InfoBar, InfoBarIcon, InfoBarPosition, BodyLabel,
-        TitleLabel, SubtitleLabel, CaptionLabel, SettingCard, SettingCardGroup, ExpandGroupSettingCard, isDarkTheme,
+        TitleLabel, SubtitleLabel, CaptionLabel, StrongBodyLabel, SettingCard, SettingCardGroup, ExpandGroupSettingCard, isDarkTheme,
         SwitchSettingCard, SwitchButton, MessageBox, MessageBoxBase, Dialog,
         qconfig, LineEdit,
         CardWidget, IconWidget, PillToolButton, CheckBox,
@@ -961,13 +961,27 @@ def build_free_software_infobar(parent, pixel_size=None):
             label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-    # 可选字号覆盖：标题比正文大一档，保持层次又不至于在窄弹窗里显得过大
+    # 可选字号覆盖：必须走内联 QSS。Fluent 的 InfoBar 样式表里对
+    # #titleLabel / #contentLabel 写了 font-size，QSS 优先级高于
+    # QWidget.setFont()，只调 setFont 完全看不到变化（试过，无效）。
     if pixel_size:
-        for label, size in ((notice.titleLabel, pixel_size + 1),
-                            (notice.contentLabel, pixel_size)):
-            font = label.font()
-            font.setPixelSize(size)
-            label.setFont(font)
+        notice.titleLabel.setStyleSheet(
+            "font-size: %dpx; font-weight: 600;" % (pixel_size + 1))
+        notice.contentLabel.setStyleSheet("font-size: %dpx;" % pixel_size)
+    # 收紧内边距：默认 6px 外边距 + 36px 关闭按钮，在弹窗里显得松散
+    notice.hBoxLayout.setContentsMargins(8, 8, 8, 8)
+    notice.textLayout.setContentsMargins(1, 4, 0, 4)
+    notice.textLayout.setSpacing(4)
+    notice.closeButton.setFixedSize(26, 26)
+    notice.closeButton.setIconSize(QSize(10, 10))
+    # InfoBar 自带的 _adjustText() 是按「宽/9」估字符数硬折行的，折行点跟字号
+    # 和控件宽度都脱钩：改小字号后每行仍按旧字符数折，右侧留大片空白；窗口一
+    # 缩放又整体错位。改成 QLabel 自己的换行，交给 Qt 按实际像素宽度排。
+    notice._adjustText = lambda: None
+    notice.titleLabel.setWordWrap(True)
+    notice.contentLabel.setWordWrap(True)
+    notice.titleLabel.setText(notice.title)
+    notice.contentLabel.setText(notice.content)
     # 移除 InfoBar 自带的 QGraphicsOpacityEffect：它只服务 duration>=0 的
     # 淡出动画，本声明条 duration=-1、点 × 直接 close→deleteLater，用不到。
     # 保留时它会与弹窗中心容器的投影特效（MessageBoxBase.setShadowEffect）
@@ -1011,6 +1025,10 @@ def add_titlebar_close_button(dialog, layout, title_widget):
 # ============================================================
 # 「项目信息」卡片（主页聚合按钮弹出）
 # ============================================================
+#: 应用版本号（「项目信息」弹窗与设置页「关于」共用，避免两处各写一份）
+APP_VERSION = "1.9.2"
+
+
 class ProjectInfoDialog(MessageBoxBase):
     """项目信息卡片：项目简介 + 标签 + 自由软件声明 + 三平台仓库地址。
 
@@ -1039,14 +1057,16 @@ class ProjectInfoDialog(MessageBoxBase):
     #: 内容超出时的最大高度上限（小屏 / 高 DPI 时内部滚动，不撑破弹窗）
     MAX_SCROLL_H = 320
 
-    #: 声明条字号（正文 px；标题为 +1）。弹窗比设置页窄，用更小的字号
-    NOTICE_PIXEL_SIZE = 9
+    #: 声明条字号（正文 px；标题为 +1）。与「项目简介」正文（约 12px）对齐，
+    #: 比 Fluent 默认的 14px 收一档，窄弹窗里不喧宾夺主
+    NOTICE_PIXEL_SIZE = 12
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._svg_dir = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "assets", "images")
         self._tag_labels = []
+        self._separators = []      # 地址卡片内的行间细线，供 apply_theme 统一上色
         self._fitted = False
 
         # 只需「返回」：隐藏确定按钮，取消按钮改文案
@@ -1059,25 +1079,55 @@ class ProjectInfoDialog(MessageBoxBase):
         avail_w = screen.availableGeometry().width() if screen else 1280
         self.widget.setFixedWidth(min(680, int(avail_w * 0.9)))
 
-        subtitle = SubtitleLabel("项目信息", self)
-        _f = subtitle.font()
-        _f.setPixelSize(14)
-        subtitle.setFont(_f)
-        self.viewLayout.addWidget(subtitle)
-        # 标题行右上角 ×：等效「返回」（reject，与取消按钮一致）
-        add_titlebar_close_button(self, self.viewLayout, subtitle)
+        # 头部：应用图标 + 名称 + 版本副标题，让「关于」类弹窗有明确的身份区，
+        # 而不是一行光秃秃的「项目信息」。× 仍在标题行右上角，行为同
+        # add_titlebar_close_button：走 reject（等效「返回」）。
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(12)
+
+        app_icon = IconWidget(
+            QIcon(os.path.join(self._svg_dir, "icon.ico")), self)
+        app_icon.setFixedSize(40, 40)
+        header.addWidget(app_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(2)
+        app_name = SubtitleLabel("PhysChem-DigitizerP", self)
+        _f = app_name.font()
+        _f.setPixelSize(16)
+        app_name.setFont(_f)
+        title_col.addWidget(app_name)
+
+        version = CaptionLabel(
+            "v%s    低成本理化实验数字化采集系统" % APP_VERSION, self)
+        version.setStyleSheet("font-size: 11px;")
+        title_col.addWidget(version)
+        header.addLayout(title_col, 1)
+
+        close_btn = TransparentToolButton(FIF.CLOSE, self)
+        close_btn.setFixedSize(28, 28)
+        close_btn.setToolTip("关闭")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(self.reject)
+        header.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignTop)
+        self.viewLayout.addLayout(header)
 
         # 内容超高（小屏 / 高 DPI）时内部滚动，不撑破弹窗
         self.content = QWidget()
         self.content.setObjectName("projectBody")   # 供 apply_theme 的背景 QSS 定位
         body = QVBoxLayout(self.content)
-        body.setContentsMargins(12, 8, 12, 8)
-        body.setSpacing(6)
+        body.setContentsMargins(16, 12, 16, 12)
+        body.setSpacing(8)
 
-        # 自由软件声明置于卡片顶部（最需要先被看到的一段），与设置页一致靠左不撑满
-        body.addWidget(self._build_notice(), 0, Qt.AlignmentFlag.AlignLeft)
+        # 自由软件声明置于卡片顶部（最需要先被看到的一段）。不设 AlignLeft：
+        # 交给 QLabel 自动换行后必须让出确定宽度，否则 sizeHint 会按整段文字
+        # 的自然宽度撑爆弹窗；撑满后与下方地址卡片宽度也对齐。
+        body.addWidget(self._build_notice())
+        body.addSpacing(6)
 
-        body.addWidget(CaptionLabel("项目简介", self.content))
+        body.addWidget(self._section_title("项目简介"))
         desc = BodyLabel(
             "PhysChem-DigitizerP —— 基于 Arduino/ESP32 的低成本理化实验"
             "数字化采集系统。为中学和大学物理/化学实验室提供低成本、"
@@ -1088,14 +1138,10 @@ class ProjectInfoDialog(MessageBoxBase):
         body.addWidget(desc)
 
         body.addLayout(self._build_tags())
+        body.addSpacing(6)
 
-        sep = QFrame(self.content)
-        sep.setFrameShape(QFrame.HLine)
-        body.addWidget(sep)
-
-        body.addWidget(CaptionLabel("项目地址", self.content))
-        for name, url, svg, fallback in self.REPOS:
-            body.addLayout(self._build_repo_row(name, url, svg, fallback))
+        body.addWidget(self._section_title("项目地址"))
+        body.addWidget(self._build_repo_group())
 
         # 末尾伸缩项放在滚动区之外（见 _fit_scroll 的说明），这里不留空白
 
@@ -1184,39 +1230,72 @@ class ProjectInfoDialog(MessageBoxBase):
         row.addStretch()
         return row
 
-    def _build_repo_row(self, name, url, svg, fallback=FIF.CODE):
-        """一行「平台名 + 只读 URL + 复制 + 访问」。"""
-        row = QHBoxLayout()
+    def _section_title(self, text):
+        """分区标题：比正文重一档，配合上方留白切出阅读层次。"""
+        label = StrongBodyLabel(text, self.content)
+        _f = label.font()
+        _f.setPixelSize(13)
+        label.setFont(_f)
+        return label
+
+    def _build_separator(self, parent):
+        """卡片内的行间细线；颜色随主题走，存进列表供 apply_theme 统一刷。"""
+        line = QFrame(parent)
+        line.setFrameShape(QFrame.HLine)
+        line.setFixedHeight(1)
+        self._separators.append(line)
+        return line
+
+    def _build_repo_group(self):
+        """三个平台地址收进一张卡片，行间细线分隔，视觉上是一个整体。"""
+        card = CardWidget(self.content)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(14, 2, 14, 2)
+        lay.setSpacing(0)
+        for i, (name, url, svg, fallback) in enumerate(self.REPOS):
+            if i:
+                lay.addWidget(self._build_separator(card))
+            lay.addWidget(self._build_repo_row(card, name, url, svg, fallback))
+        return card
+
+    def _build_repo_row(self, parent, name, url, svg, fallback=FIF.CODE):
+        """一行「平台名 + 只读 URL + 复制 + 访问」，返回整行容器。"""
+        row_widget = QWidget(parent)
+        row = QHBoxLayout(row_widget)
+        row.setContentsMargins(0, 8, 0, 8)
         row.setSpacing(8)
 
         # 不设固定宽度：CaptionLabel 按内容取自然宽度（GitHub/GitCode 长度不同）
-        row.addWidget(CaptionLabel(name, self.content))
+        name_label = CaptionLabel(name, row_widget)
+        name_label.setFixedWidth(56)     # 三行平台名等宽，地址框左边缘对齐
+        row.addWidget(name_label)
 
-        url_edit = LineEdit(self.content)
+        url_edit = LineEdit(row_widget)
         url_edit.setText(url)
         url_edit.setReadOnly(True)
         url_edit.setFont(QFont("Consolas", 9))
         url_edit.setCursor(Qt.CursorShape.IBeamCursor)
-        url_edit.setMinimumWidth(300)   # 加宽，完整显示整个 URL
+        url_edit.setFixedHeight(30)      # 与右侧按钮同高，行内基线对齐
+        url_edit.setMinimumWidth(280)    # 加宽，完整显示整个 URL
         url_edit.setToolTip("点击全选，Ctrl+C 复制")
         row.addWidget(url_edit, stretch=1)
 
-        copy_btn = PushButton("复制", self.content)
-        copy_btn.setFixedHeight(30)
+        copy_btn = PushButton("复制", row_widget)
+        copy_btn.setFixedSize(64, 30)    # 固定宽，三个按钮列上下对齐
         copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         copy_btn.clicked.connect(
             lambda _=False, u=url: self._copy_to_clipboard(u))
         row.addWidget(copy_btn)
 
         # 访问按钮：平台 logo + 「访问」文字（纯图标辨识度低，用户看不出能点）
-        open_btn = PushButton("访问", self.content)
-        open_btn.setFixedHeight(30)
+        open_btn = PushButton("访问", row_widget)
+        open_btn.setFixedSize(78, 30)    # 图标 + 文字，固定宽保证跨行对齐
         open_btn.setIcon(self._load_icon(svg, fallback))
         open_btn.setToolTip("在浏览器中打开 %s" % name)
         open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         open_btn.clicked.connect(lambda _=False, u=url: webbrowser.open(u))
         row.addWidget(open_btn)
-        return row
+        return row_widget
 
     def _load_icon(self, svg_name, fallback=FIF.CODE):
         """加载本地 SVG 平台 logo，失败回退 FluentIcon。"""
@@ -1261,6 +1340,10 @@ class ProjectInfoDialog(MessageBoxBase):
         c = _theme_colors()
         self.content.setStyleSheet(
             "#projectBody { background: %s; }" % c['content_bg'])
+        # 地址卡片内的行间细线统一上色，暗色主题下不会残留亮白细线
+        for line in self._separators:
+            line.setStyleSheet(
+                "background: %s; border: none;" % c['separator'])
         # 声明条已是 Fluent 原生 InfoBar，随主题自动换色，无需手动刷新
         self._scroll.setStyleSheet("""
             QScrollArea {{
@@ -1596,7 +1679,7 @@ class SettingsWidget(QWidget):
     theme_change_requested = Signal(str)  # 'light' / 'dark'
     engine_change_requested = Signal(str)  # 'matplotlib' / 'pyqtgraph'
 
-    APP_VERSION = "1.9.2"
+    APP_VERSION = APP_VERSION          # 引用模块级常量，版本号只维护一处
 
     def __init__(self):
         super().__init__()
