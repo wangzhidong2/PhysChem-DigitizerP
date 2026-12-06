@@ -6052,10 +6052,48 @@ class FlowWrapBox(QWidget):
     def hasHeightForWidth(self):
         return True
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 页面首次显示时，父布局可能仍缓存着「隐藏期」算出的旧高度
+        # （勾选行被压扁成 18px）。这里主动让父布局失效并重新布局，
+        # 按当前的 sizeHint / minimumSizeHint 重新分配高度。
+        self._flow.invalidate()
+        self.updateGeometry()
+        parent = self.parentWidget()
+        lay = parent.layout() if parent is not None else None
+        if lay is not None:
+            lay.invalidate()
+            lay.activate()
+
     def heightForWidth(self, width):
         if width <= 0:
             width = 600
-        return self._flow.heightForWidth(width)
+        # 不能直接调用 self._flow.heightForWidth()：FlowLayout._doLayout 在
+        # isTight 模式下会跳过 isVisible() 为 False 的子项。页面首次显示前
+        # 整个页面（含勾选框）都不可见，于是只算出上下边距（18px），父布局
+        # 按此高度把容器压扁，勾选行只露出上半截。这里独立计算，始终按
+        # sizeHint 计入所有子项，与控件当前可见性无关。
+        margin = self._flow.contentsMargins()
+        x = margin.left()
+        y = margin.top()
+        row_height = 0
+        space_x = self._flow.horizontalSpacing()
+        space_y = self._flow.verticalSpacing()
+        right = width - 1 - margin.right()   # 与 QRect(0, 0, width, 0).right() 一致
+        for i in range(self._flow.count()):
+            item = self._flow.itemAt(i)
+            if item is None:
+                continue
+            hint = item.sizeHint()
+            next_x = x + hint.width() + space_x
+            if next_x - space_x > right and row_height > 0:
+                x = margin.left()
+                y += row_height + space_y
+                next_x = x + hint.width() + space_x
+                row_height = 0
+            x = next_x
+            row_height = max(row_height, hint.height())
+        return y + row_height + margin.bottom()
 
     def sizeHint(self):
         width = self.width() if self.width() > 0 else 600
