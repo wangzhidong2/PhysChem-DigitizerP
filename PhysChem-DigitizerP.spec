@@ -89,6 +89,9 @@ datas = sensor_datas + plugin_datas + [
     # 只带 woff2（4 MB）——TTF 7.9 MB 是桌面端 Qt 用的，网页端用不上，不再进包体
     (os.path.join('src', 'assets', 'fonts', 'HarmonyOS_Sans_SC_Regular.woff2'),
      os.path.join('assets', 'fonts')),
+    # 主页「操作说明」弹窗读取的 Markdown 说明书：
+    # main.py 打包后按 _MEIPASS/docs/user-manual.md 查找，漏带会显示提示文案
+    (os.path.join('docs', 'user-manual.md'), 'docs'),
 ]
 # docs/images 其余 png 为 README 截图，运行时用不到，不打包以控包体
 #

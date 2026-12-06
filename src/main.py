@@ -37,7 +37,7 @@ import _vendor_boot  # noqa: E402
 
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QFrame, QScrollArea,
+    QPushButton, QFrame, QScrollArea, QTextBrowser,
     QFileDialog,
 )
 from PySide6.QtCore import Qt, Signal, QSize, QRect, QTimer, QUrl, QEvent, QObject
@@ -325,11 +325,13 @@ def lan_ip():
 # 主页
 # ============================================================
 class HomePageWidget(QWidget):
-    """主页面 —— 项目信息入口按钮 + 传感器模块磁贴网格。
+    """主页面 —— 项目信息 / 操作说明入口按钮 + 传感器模块磁贴网格。
 
     项目介绍与三平台仓库地址不再常驻页面：默认聚合为一行
     「项目信息」按钮（见 `_build_project_entry`），点击弹出
     `ProjectInfoDialog` 卡片展示详情，卡片底部「返回」按钮关回主页。
+    「操作说明」按钮（见 `_build_manual_entry`）打开可滚动的
+    `ManualDialog`，直接展示 docs/user-manual.md 说明书。
 
     模块区采用 Windows 资源管理器磁贴风格：每个模块一张卡片，
     模块文字图标 + 名称 + 右上角图钉（置顶）。网格由
@@ -347,6 +349,7 @@ class HomePageWidget(QWidget):
         self._modules = []  # [(icon, name, category, icon_svg), ...]
         self._tiles = {}    # name -> ModuleFolderTile（磁贴跨重建复用）
         self._project_dialog = None  # 项目信息卡片（首次打开时创建并复用）
+        self._manual_dialog = None   # 操作说明弹窗（首次打开时创建并复用）
         # 自绘 Gitee / GitCode logo（FluentWidgets 没有内置）
         self._img_dir = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "assets", "images")
@@ -386,6 +389,9 @@ class HomePageWidget(QWidget):
         # ========== 项目信息入口（聚合按钮，点击弹出详情卡片） ==========
         # 项目简介 / 标签 / 三平台仓库地址统一收进弹窗，页面上只留一行
         self.content_layout.addWidget(self._build_project_entry())
+
+        # ========== 操作说明入口（点击弹出可滚动说明书） ==========
+        self.content_layout.addWidget(self._build_manual_entry())
 
         # ========== 数据接口入口卡片（插件存在时才显示） ==========
         self._data_card = self._build_data_card()
@@ -455,6 +461,41 @@ class HomePageWidget(QWidget):
             self._project_dialog = ProjectInfoDialog(self.window())
         self._project_dialog.refresh()
         self._project_dialog.exec()
+
+    def _build_manual_entry(self):
+        """操作说明入口卡片：与「项目信息」同款整行卡片，整行可点。"""
+        card = CardWidget(self)
+        card.setCursor(Qt.CursorShape.PointingHandCursor)
+        card.setFixedHeight(76)
+        row = QHBoxLayout(card)
+        row.setContentsMargins(18, 10, 18, 10)
+        row.setSpacing(12)
+
+        icon = IconWidget(FIF.BOOK_SHELF, card)
+        icon.setFixedSize(28, 28)
+        row.addWidget(icon)
+
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(BodyLabel("操作说明", card))
+        col.addWidget(CaptionLabel(
+            "安装、接线、采集、校准、图表分析与故障排查", card))
+        row.addLayout(col, stretch=1)
+
+        chevron = IconWidget(FIF.CHEVRON_RIGHT, card)
+        chevron.setFixedSize(12, 12)
+        row.addWidget(chevron)
+
+        card.setToolTip("点击打开使用说明书（可滚动阅读）")
+        card.mousePressEvent = lambda e: self._open_manual_dialog()
+        return card
+
+    def _open_manual_dialog(self):
+        """打开「操作说明」弹窗（复用同一实例，打开前同步当前主题）。"""
+        if self._manual_dialog is None:
+            self._manual_dialog = ManualDialog(self.window())
+        self._manual_dialog.apply_theme()
+        self._manual_dialog.exec()
 
     def set_data_plugin(self, plugin):
         """注入数据接口插件（None = 插件缺失，整张卡片不显示）。"""
@@ -1370,6 +1411,146 @@ class ProjectInfoDialog(MessageBoxBase):
             }}
         """.format(sep=c['separator'], bg=c['content_bg'],
                    handle=c['text_hint'], handle_hover=c['text_secondary']))
+
+
+class ManualDialog(MessageBoxBase):
+    """操作说明弹窗：内嵌渲染 docs/user-manual.md，内容超出时在弹窗内滚动。
+
+    与「项目信息」弹窗保持一致：顶部身份区 + 右上角关闭按钮，底部按钮
+    改写为「返回」。说明书由 QTextBrowser 以 Markdown 渲染，支持标题、
+    列表与表格；主题切换后重新渲染以适配亮 / 暗配色。
+    """
+
+    #: 阅读区高度上限（小屏按可用高度收缩，其余情况固定高度并出现滚动条）
+    MAX_READ_H = 520
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._manual_text = self._load_manual()
+
+        # 只需「返回」：隐藏确定按钮，取消按钮改文案
+        self.yesButton.hide()
+        self.cancelButton.setText("返回")
+        self.cancelButton.setMinimumWidth(80)
+
+        # 宽度自适应屏幕：说明书表格较多，比项目信息弹窗略宽
+        screen = QGuiApplication.primaryScreen()
+        avail_w = screen.availableGeometry().width() if screen else 1280
+        avail_h = screen.availableGeometry().height() if screen else 800
+        self.widget.setFixedWidth(min(860, int(avail_w * 0.9)))
+
+        # 头部：图标 + 标题 + 副标题（与项目信息弹窗同款身份区）
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(12)
+
+        icon = IconWidget(FIF.BOOK_SHELF, self)
+        icon.setFixedSize(40, 40)
+        header.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(2)
+        app_name = SubtitleLabel("操作说明", self)
+        _f = app_name.font()
+        _f.setPixelSize(16)
+        app_name.setFont(_f)
+        title_col.addWidget(app_name)
+
+        caption = CaptionLabel(
+            "PhysChem 理化实验数字化采集系统 · 使用手册", self)
+        caption.setStyleSheet("font-size: 11px;")
+        title_col.addWidget(caption)
+        header.addLayout(title_col, 1)
+
+        close_btn = TransparentToolButton(FIF.CLOSE, self)
+        close_btn.setFixedSize(28, 28)
+        close_btn.setToolTip("关闭")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(self.reject)
+        header.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignTop)
+        self.viewLayout.addLayout(header)
+
+        self.browser = QTextBrowser(self)
+        self.browser.setOpenExternalLinks(True)
+        self.browser.setFrameShape(QFrame.NoFrame)
+        self.browser.setMinimumHeight(320)
+        self.browser.setFixedHeight(
+            min(self.MAX_READ_H, max(320, int(avail_h * 0.62))))
+        self.viewLayout.addWidget(self.browser)
+        self.viewLayout.addStretch()
+
+        self.apply_theme()
+
+    @staticmethod
+    def _manual_path():
+        """说明书路径：源码运行取项目根目录，打包后取 _MEIPASS（spec 已收集）。"""
+        base = getattr(sys, '_MEIPASS', None)
+        if not base:
+            base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return os.path.join(base, 'docs', 'user-manual.md')
+
+    def _load_manual(self):
+        """读取 Markdown 说明书；文件缺失时给出提示而不是空白弹窗。"""
+        try:
+            with open(self._manual_path(), encoding='utf-8') as f:
+                return f.read()
+        except Exception as e:
+            log.warning("读取操作说明失败: %s", e)
+            return ("# 操作说明\n\n未找到说明书文件（docs/user-manual.md）。\n\n"
+                    "源码运行时请确认项目根目录下的 docs/user-manual.md 存在。")
+
+    def _doc_css(self, c):
+        """QTextDocument 的 Markdown 渲染样式（标题层级 / 表格 / 引用）。"""
+        return (
+            "h1 { font-size: 20px; margin: 2px 0 10px 0; }"
+            "h2 { font-size: 16px; margin: 16px 0 6px 0; }"
+            "h3 { font-size: 14px; margin: 12px 0 4px 0; }"
+            "p, li { font-size: 13px; line-height: 1.6; }"
+            "table { border-collapse: collapse; margin: 6px 0; }"
+            "th, td { border: 1px solid %s; padding: 4px 8px; font-size: 12px; }"
+            "th { background: %s; }"
+            "code { background: %s; font-family: Consolas, monospace; }"
+            "blockquote { color: %s; }"
+            % (c['separator'], c['hover_bg'], c['hover_bg'], c['text_secondary']))
+
+    def apply_theme(self):
+        """按当前主题刷新阅读区配色，并重新渲染 Markdown 文档样式。"""
+        c = _theme_colors()
+        self.browser.setStyleSheet("""
+            QTextBrowser {{
+                background: {bg};
+                color: {fg};
+                border: 1px solid {sep};
+                border-radius: 6px;
+                padding: 4px 8px;
+                selection-background-color: {accent};
+            }}
+            QScrollBar:vertical {{
+                background: transparent;
+                width: 10px;
+                margin: 0;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {handle};
+                border-radius: 4px;
+                min-height: 32px;
+            }}
+            QScrollBar::handle:vertical:hover {{ background: {handle_hover}; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+                height: 0;
+            }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                background: transparent;
+            }}
+        """.format(bg=c['content_bg'], fg=c['text_primary'], sep=c['separator'],
+                   accent=c['accent'], handle=c['text_hint'],
+                   handle_hover=c['text_secondary']))
+
+        scroll = self.browser.verticalScrollBar().value()
+        self.browser.document().setDefaultStyleSheet(self._doc_css(c))
+        self.browser.setMarkdown(self._manual_text)
+        self.browser.verticalScrollBar().setValue(scroll)
 
 
 # ============================================================
