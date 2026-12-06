@@ -1026,7 +1026,7 @@ def add_titlebar_close_button(dialog, layout, title_widget):
 # 「项目信息」卡片（主页聚合按钮弹出）
 # ============================================================
 #: 应用版本号（「项目信息」弹窗与设置页「关于」共用，避免两处各写一份）
-APP_VERSION = "1.9.2"
+APP_VERSION = "2.0.0"
 
 
 class ProjectInfoDialog(MessageBoxBase):
