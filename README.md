@@ -795,6 +795,7 @@ python ./src/test_serial.py
 | 仪表盘中文显示成方块 | 内嵌网页字体未随包分发 | 确认 `./src/assets/fonts/HarmonyOS_Sans_SC_Regular.woff2` 存在；缺失时服务端 `/font.css` 返回空样式并回退系统字体 |
 | 主页「数据接口」卡片灰显 | flask 未安装 | `pip install flask` 后重启程序 |
 | 仪表盘能打开但图表空白 | 打包时漏收 `../src/flaskserver/web/echarts.min.js` | 用仓库内的 `PhysChem-DigitizerP.spec` 重新打包（插件目录是整目录收集的） |
+| 打包后模块卡片/侧边栏图标变成文字 | 打包时漏收各模块目录下的 `assets/*.svg`（`main.module_icon_path()` 按模块文件同级 `assets/` 取图） | 用仓库内的 `PhysChem-DigitizerP.spec` 重新打包（已整目录收集 `src/sensors/*/assets/`）；也可直接把 svg 复制到产物 `_internal/sensors/<模块>/assets/` 下免重打包 |
 | 启动报 `ModuleNotFoundError: qfluentwidgets` | `src/` 下的内嵌组件库目录被删了，且 pip 也没装 | 从仓库恢复 `src/qfluentwidgets`、`src/qframelesswindow`、`src/darkdetect` 三个目录；或 `pip install PySide6-Fluent-Widgets` 走回退路径 |
 | 组件库版本不对 / 界面控件异常 | `src/` 内嵌副本与 pip 已装版本混用 | 内嵌存在时永远用内嵌。想用 pip 的新版，把 `src/` 里那三个目录临时挪走；想回内嵌版挪回来（详见 3.2.3） |
 

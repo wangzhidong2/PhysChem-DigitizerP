@@ -129,7 +129,7 @@ cli.py          终端命令行：HTTP 客户端 + 进程内控制台，纯标�
 - View 用 `kernel.subscribe()` + `QTimer` 在 GUI 线程消费事件，禁止后台线程直接操作 QWidget。
 - View 本地修改内核状态（改名/改色/换模式/改采样间隔/校准/显隐等）后必须调用 `kernel.notify_change(cid)`（或 `kernel.update_channel(...)`），**禁止只 `save_config()`**：只存盘不发事件会导致网页/CLI 端看不到变化。`KernelRegistry` 会汇聚各内核事件并通过 `/api/events`（SSE）广播给网页端。
 - 不再新起 `SerialThread` / `SimulatorThread`；统一用 `core.SerialTransport` / `core.SimulatorTransport`。
-- PyInstaller spec 已收集 `src/sensors/**/_kernel*.py`，新增内核文件无需改 spec。
+- PyInstaller spec 已收集 `src/sensors/<模块>/*.py`（含 `_kernel*.py`）与 `src/sensors/<模块>/assets/` 整目录，新增模块/内核/图标都无需改 spec；新增模块**额外资源**（非 assets 目录）才需要动 `PhysChem-DigitizerP.spec`。
 
 ### 2.6 多通道公共层（新模块直接复用）
 
