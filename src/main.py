@@ -677,10 +677,18 @@ class HomePageWidget(QWidget):
         self._data_card = card  # 先持有引用，供构建过程中的 _make_addr_row 等使用
         self._restart_busy = False
 
-        # ---- header 右侧：状态点 + 状态文字 + 启停开关（折叠时可见） ----
+        # ---- header 右侧：状态点 + 状态文字 + 打开仪表盘 + 启停开关（折叠时可见） ----
         self._data_status_dot = QLabel(card)
         self._data_status_dot.setFixedSize(10, 10)
         self._data_status_text = CaptionLabel("未运行")
+        # 服务运行时在折叠态直接给一个打开仪表盘的入口，无需展开卡片
+        self._open_dash_btn = TransparentToolButton(FIF.GLOBE, card)
+        self._open_dash_btn.setFixedSize(28, 28)
+        self._open_dash_btn.setIconSize(QSize(16, 16))
+        self._open_dash_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._open_dash_btn.setToolTip("在浏览器打开数据仪表盘")
+        self._open_dash_btn.clicked.connect(self._open_browser)
+        self._open_dash_btn.setVisible(False)
         self._sw_server = SwitchButton("")
         # 卡片标题已经写明「数据接口」，开关内不再重复文字，只保留状态色
         self._sw_server.setOnText("")
@@ -689,6 +697,7 @@ class HomePageWidget(QWidget):
         self._sw_server.checkedChanged.connect(self._on_server_switch)
         card.add_header_widget(self._data_status_dot)
         card.add_header_widget(self._data_status_text)
+        card.add_header_widget(self._open_dash_btn)
         card.add_header_widget(self._sw_server)
 
         # ---- 内容区（展开后显示） ----
@@ -797,6 +806,10 @@ class HomePageWidget(QWidget):
         # 折叠态只显示状态，完整地址在展开后的「本机」行里，避免头部过长
         self._data_status_text.setText("运行中" if running else "未运行")
         self._data_status_text.setToolTip(plugin.url if running else "")
+        self._open_dash_btn.setVisible(running)
+        self._open_dash_btn.setToolTip(
+            ("在浏览器打开 %s" % plugin.url) if running
+            else "数据接口未运行")
         # 开关状态回填（不发信号）
         self._sw_server.blockSignals(True); self._sw_server.setChecked(running); self._sw_server.blockSignals(False)
         self._sw_server.setEnabled(ok)
