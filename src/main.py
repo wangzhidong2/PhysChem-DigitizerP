@@ -42,7 +42,8 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, Signal, QSize, QRect, QTimer, QUrl, QEvent, QObject
 from PySide6.QtGui import (QFont, QIcon, QPixmap, QPainter, QColor,
-                           QFontMetrics, QGuiApplication, QDesktopServices)
+                           QFontMetrics, QGuiApplication, QDesktopServices,
+                           QShortcut, QKeySequence)
 
 # FluentWidgets — WinUI3 风格组件库（社区版，GPLv3 + 商业双协议）
 # 文档：https://qfluentwidgets.com/
@@ -57,9 +58,9 @@ with _contextlib.redirect_stdout(_io.StringIO()):
         ComboBox, InfoBar, InfoBarIcon, InfoBarPosition, BodyLabel,
         TitleLabel, SubtitleLabel, CaptionLabel, StrongBodyLabel, SettingCard, SettingCardGroup, ExpandGroupSettingCard, isDarkTheme,
         SwitchSettingCard, SwitchButton, MessageBox, MessageBoxBase, Dialog,
-        qconfig, LineEdit,
+        qconfig, LineEdit, SearchLineEdit,
         CardWidget, IconWidget, PillToolButton, CheckBox,
-        ToolTipFilter, TransparentToolButton,
+        ToolTipFilter, TransparentToolButton, TransparentPushButton,
     )
 
 
@@ -243,10 +244,10 @@ def make_module_icon(info) -> QIcon:
 # 主页模块磁贴（文件夹卡片）
 # ============================================================
 class ModuleFolderTile(CardWidget):
-    """主页模块磁贴：模块文字图标 + 模块名 + 右上角图钉（置顶开关）。
+    """主页模块磁贴：中性图标徽章 + 模块名 + 简短说明 + 右上角图钉。
 
-    - 图标沿用侧边栏同款文字图标（V/F/x/pH/v/A，`make_text_icon()` 渲染），
-      亮/暗主题下文字颜色随主题（`apply_theme` 时重绘刷新）
+    - 图标沿用侧边栏同款 SVG / 文字图标，放在中性灰圆角徽章里，
+      亮/暗主题切换时由 `apply_theme()` 重算底色
     - 点击磁贴任意位置 → 进入对应传感器模块（CardWidget.clicked）
     - 右上角 PillToolButton（FIF.PIN）为 toggle：选中态自动填充主题色，
       置顶的模块排在本组最前面；状态持久化到 app_config.json
@@ -255,43 +256,82 @@ class ModuleFolderTile(CardWidget):
     """
 
     def __init__(self, name: str, icon_text: str, pinned: bool = False, parent=None,
-                 icon_info: dict = None):
+                 icon_info: dict = None, desc: str = ''):
         super().__init__(parent)
-        self.setBorderRadius(8)
-        self.setFixedHeight(118)
-        self.setMinimumWidth(160)
+        self.setBorderRadius(12)
+        self.setFixedHeight(142)
+        self.setMinimumWidth(168)
         self.setClickEnabled(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._name = name
         self._icon_text = icon_text or '?'
         self._icon_info = icon_info   # 模块 info：刷新时按主题重选深/浅 SVG
+        self._desc = desc or '传感器数据采集'   # 供主页搜索匹配
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 4, 10, 8)
-        lay.setSpacing(2)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(4)
 
-        # 顶部行：图钉右对齐（Pin 置顶切换）
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(0)
-        top.addStretch(1)
+        # 图钉：绝对定位在右上角，不占布局高度；未置顶时悬停才显示。
+        # 用 raise_() 保证浮在图标徽章之上。
         self.pin_btn = PillToolButton(FIF.PIN, self)
         self.pin_btn.setFixedSize(24, 24)
         self.pin_btn.setChecked(pinned)
         self.pin_btn.setToolTip("取消置顶" if pinned else "置顶")
         self.pin_btn.installEventFilter(ToolTipFilter(self.pin_btn))
-        top.addWidget(self.pin_btn)
-        lay.addLayout(top)
+        self.pin_btn.setVisible(pinned)
+        self.pin_btn.raise_()
 
-        # 模块图标：SVG 优先（模块目录 assets/ 下），无 SVG 回退文字图标
-        self.icon_widget = IconWidget(self._make_icon(), self)
-        self.icon_widget.setFixedSize(44, 44)
-        lay.addWidget(self.icon_widget, 0, Qt.AlignmentFlag.AlignHCenter)
+        # 图标徽章：中性圆角底 + 居中图标（SVG 优先，无 SVG 回退文字图标）
+        self.icon_badge = QWidget(self)
+        self.icon_badge.setFixedSize(54, 54)
+        badge_lay = QHBoxLayout(self.icon_badge)
+        badge_lay.setContentsMargins(0, 0, 0, 0)
+        self.icon_widget = IconWidget(self._make_icon(), self.icon_badge)
+        self.icon_widget.setFixedSize(30, 30)
+        badge_lay.addWidget(self.icon_widget, 0, Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self.icon_badge, 0, Qt.AlignmentFlag.AlignHCenter)
 
         # 模块名
-        self.name_label = BodyLabel(name, self)
+        self.name_label = StrongBodyLabel(name, self)
+        self.name_label.setObjectName("tile_name")
         self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.name_label.setWordWrap(True)
         lay.addWidget(self.name_label)
+
+        # 简短说明（最多两行，各磁贴等高）
+        self.desc_label = CaptionLabel(desc or '传感器数据采集', self)
+        self.desc_label.setObjectName("tile_desc")
+        self.desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.desc_label.setWordWrap(True)
+        self.desc_label.setFixedHeight(32)
+        lay.addWidget(self.desc_label)
+
+        self.apply_theme()
+
+    def apply_theme(self):
+        """按当前主题刷新图标徽章底色（中性灰，不引入分类色）。"""
+        color = "rgba(255, 255, 255, 26)" if isDarkTheme() else "rgba(0, 0, 0, 14)"
+        self.icon_badge.setStyleSheet(
+            "background: %s; border-radius: 14px;" % color)
+
+    def resizeEvent(self, event):
+        """图钉固定贴在磁贴右上角（绝对定位，不参与布局）。"""
+        super().resizeEvent(event)
+        self.pin_btn.move(self.width() - self.pin_btn.width() - 6, 6)
+        self.pin_btn.raise_()
+
+    def enterEvent(self, event):
+        """鼠标进入时显示置顶按钮（未置顶的磁贴平时不显示图钉）。"""
+        self.pin_btn.setVisible(True)
+        self.pin_btn.raise_()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        """鼠标离开时隐藏未置顶磁贴的图钉；已置顶的保持显示。"""
+        if not self.pin_btn.isChecked():
+            self.pin_btn.setVisible(False)
+        super().leaveEvent(event)
 
     def _make_icon(self) -> QIcon:
         """按当前主题生成图标：深/浅 SVG 优先，无效或缺文件回退文字图标。"""
@@ -325,18 +365,16 @@ def lan_ip():
 # 主页
 # ============================================================
 class HomePageWidget(QWidget):
-    """主页面 —— 项目信息 / 操作说明入口按钮 + 传感器模块磁贴网格。
+    """主页面 —— 应用信息头部 + 数据接口入口 + 传感器模块磁贴网格。
 
-    项目介绍与三平台仓库地址不再常驻页面：默认聚合为一行
-    「项目信息」按钮（见 `_build_project_entry`），点击弹出
-    `ProjectInfoDialog` 卡片展示详情，卡片底部「返回」按钮关回主页。
-    「操作说明」按钮（见 `_build_manual_entry`）打开可滚动的
-    `ManualDialog`，直接展示 docs/user-manual.md 说明书。
+    顶部一张渐变卡片集中展示应用图标、名称、版本，以及「项目信息」
+    「使用说明」两个入口：点击仍分别打开 `ProjectInfoDialog` 与可滚动的
+    `ManualDialog`，功能与原来的整行入口卡完全一致，但不再各占一行。
 
-    模块区采用 Windows 资源管理器磁贴风格：每个模块一张卡片，
-    模块文字图标 + 名称 + 右上角图钉（置顶）。网格由
-    SafeAdaptiveFlowLayout 驱动，随窗口宽度自动换行铺满；图钉状态
-    持久化在 app_config.json 的 General.PinnedModules。
+    模块区保留资源管理器磁贴风格：中性图标徽章 + 模块名 + 简短说明
+    + 右上角图钉（置顶）。网格由 SafeAdaptiveFlowLayout 驱动，随窗口
+    宽度自动换行铺满；图钉状态持久化在 app_config.json 的
+    General.PinnedModules。
     """
 
     module_clicked = Signal(str)
@@ -346,13 +384,17 @@ class HomePageWidget(QWidget):
 
     def __init__(self):
         super().__init__()
-        self._modules = []  # [(icon, name, category, icon_svg), ...]
+        self._modules = []  # [(icon, name, category, icon_svg, desc), ...]
         self._tiles = {}    # name -> ModuleFolderTile（磁贴跨重建复用）
         self._project_dialog = None  # 项目信息卡片（首次打开时创建并复用）
         self._manual_dialog = None   # 操作说明弹窗（首次打开时创建并复用）
         # 自绘 Gitee / GitCode logo（FluentWidgets 没有内置）
         self._img_dir = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "assets", "images")
+        # 头部卡片与数量胶囊（主题切换时统一重刷中性色）
+        self._hero = None
+        self._version_pill = None
+        self._count_pills = []
         self.data_state_changed.connect(self._refresh_data_card)
         self.init_ui()
 
@@ -360,7 +402,7 @@ class HomePageWidget(QWidget):
         """设置模块列表并重建模块卡片区域。
 
         Args:
-            modules: list of (icon, name, category)
+            modules: list of (icon, name, category, icon_info[, desc])
         """
         self._modules = modules
         self._rebuild_module_cards()
@@ -377,83 +419,229 @@ class HomePageWidget(QWidget):
 
         self.content = QWidget()
         self.content.setObjectName("home_content")
-        self.content.setStyleSheet(page_bg_style())
+        # 只给页面容器本身铺背景：裸样式会级联到卡片内部的 QWidget / QLabel，
+        # 在白色卡片上留下灰色文字底（数据接口展开行、磁贴标题都受影响）
+        self.content.setStyleSheet(
+            "QWidget#home_content { background: %s; }"
+            % _theme_colors()['page_bg'])
         self.content_layout = QVBoxLayout(self.content)
-        self.content_layout.setContentsMargins(20, 10, 20, 12)
-        self.content_layout.setSpacing(8)
+        self.content_layout.setContentsMargins(28, 18, 28, 24)
+        self.content_layout.setSpacing(14)
 
-        # 页面标题：用 FluentWidgets TitleLabel 自动适配主题
-        title = TitleLabel("主页")
-        self.content_layout.addWidget(title)
+        # ========== 应用信息头部（项目信息 / 使用说明入口） ==========
+        self.content_layout.addWidget(self._build_hero())
 
-        # ========== 项目信息入口（聚合按钮，点击弹出详情卡片） ==========
-        # 项目简介 / 标签 / 三平台仓库地址统一收进弹窗，页面上只留一行
-        self.content_layout.addWidget(self._build_project_entry())
-
-        # ========== 操作说明入口（点击弹出可滚动说明书） ==========
-        self.content_layout.addWidget(self._build_manual_entry())
-
-        # ========== 数据接口入口卡片（插件存在时才显示） ==========
+        # ========== 数据接口入口卡片（插件存在时才显示，默认折叠） ==========
         self._data_card = self._build_data_card()
         self._data_card.setVisible(False)
         self.content_layout.addWidget(self._data_card)
 
-        # ========== 传感器模块（文字图标磁贴网格，按物理/化学分组） ==========
-        self._phys_title = TitleLabel("物理实验模块")
-        self._chem_title = TitleLabel("化学实验模块")
+        # ========== 搜索栏（Ctrl+K 聚焦，输入即过滤模块） ==========
+        self.content_layout.addWidget(self._build_search_bar())
+        self._empty_hint = CaptionLabel(
+            "没有找到匹配的模块，试试其他关键词", self.content)
+        self._empty_hint.setVisible(False)
+        self.content_layout.addWidget(self._empty_hint)
 
-        self._phys_flow = SafeAdaptiveFlowLayout()
+        # ========== 传感器模块（图标磁贴网格，按物理/化学分组） ==========
+        self._phys_title = self._build_section_header("物理实验模块")
+        self._chem_title = self._build_section_header("化学实验模块")
+
+        # isTight=True：搜索时隐藏的磁贴不占布局位置，网格立即重排
+        self._phys_flow = SafeAdaptiveFlowLayout(isTight=True)
         self._phys_flow.setHorizontalSpacing(10)
         self._phys_flow.setVerticalSpacing(10)
-        self._phys_flow.setWidgetMinimumWidth(160)
+        self._phys_flow.setWidgetMinimumWidth(168)
 
-        self._chem_flow = SafeAdaptiveFlowLayout()
+        self._chem_flow = SafeAdaptiveFlowLayout(isTight=True)
         self._chem_flow.setHorizontalSpacing(10)
         self._chem_flow.setVerticalSpacing(10)
-        self._chem_flow.setWidgetMinimumWidth(160)
+        self._chem_flow.setWidgetMinimumWidth(168)
 
         self.content_layout.addWidget(self._phys_title)
         self.content_layout.addLayout(self._phys_flow)
-        self.content_layout.addSpacing(8)
+        self.content_layout.addSpacing(10)
         self.content_layout.addWidget(self._chem_title)
         self.content_layout.addLayout(self._chem_flow)
 
+        # 分组标题是在头部之后创建的，统一在这里补一次主题装饰色
+        self._apply_theme_styles()
         self.content_layout.addStretch()
         self.scroll.setWidget(self.content)
         main_layout.addWidget(self.scroll)
 
-    def _build_project_entry(self):
-        """项目信息入口卡片：默认聚合为一行按钮，点击弹出详情卡片。
+    def _build_search_bar(self):
+        """模块搜索栏：Ctrl+K 聚焦，输入即过滤磁贴，Esc 清空。"""
+        bar = QWidget(self)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(2, 0, 2, 0)
+        row.setSpacing(10)
 
-        样式对齐「数据接口」入口卡片（CardWidget + IconWidget +
-        BodyLabel/CaptionLabel），整行可点；右侧 CHEVRON_RIGHT 图标
-        提示可展开（不用「❯」等字符：内嵌 MiSans 无该字形，会显示成方框）。
-        """
-        card = CardWidget(self)
-        card.setCursor(Qt.CursorShape.PointingHandCursor)
-        card.setFixedHeight(76)
-        row = QHBoxLayout(card)
-        row.setContentsMargins(18, 10, 18, 10)
-        row.setSpacing(12)
+        self._search_edit = SearchLineEdit(bar)
+        self._search_edit.setPlaceholderText("搜索模块（Ctrl+K）")
+        self._search_edit.setFixedWidth(320)
+        self._search_edit.textChanged.connect(self._apply_search_filter)
+        self._search_edit.returnPressed.connect(self._open_first_match)
+        esc = QShortcut(QKeySequence("Esc"), self._search_edit)
+        esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        esc.activated.connect(self._clear_search)
+        row.addWidget(self._search_edit)
+        self._search_summary = CaptionLabel("共 0 个模块", bar)
+        row.addWidget(self._search_summary)
+        row.addStretch(1)
+        return bar
 
-        icon = IconWidget(FIF.INFO, card)
-        icon.setFixedSize(28, 28)
-        row.addWidget(icon)
+    def focus_search(self):
+        """聚焦搜索框并全选，供主窗口的 Ctrl+K 快捷键调用。"""
+        self._search_edit.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._search_edit.selectAll()
+
+    def _clear_search(self):
+        """清空搜索并取消焦点，恢复全部模块磁贴。"""
+        self._search_edit.clear()
+        self._search_edit.clearFocus()
+
+    def _apply_search_filter(self, text=''):
+        """按关键词过滤磁贴：匹配模块名、说明与分组名，忽略大小写。"""
+        needle = (text or '').strip().lower()
+        cats = {m[1]: m[2] for m in self._modules}
+        counts = {'physics': 0, 'chemistry': 0}
+        for name, tile in self._tiles.items():
+            cat = cats.get(name, 'physics')
+            cat_text = '物理实验' if cat == 'physics' else '化学实验'
+            hay = ('%s %s %s' % (name, getattr(tile, '_desc', ''), cat_text)).lower()
+            match = (not needle) or (needle in hay)
+            tile.setVisible(match)
+            if match:
+                counts[cat] = counts.get(cat, 0) + 1
+
+        for header, flow, cat in (
+            (self._phys_title, self._phys_flow, 'physics'),
+            (self._chem_title, self._chem_flow, 'chemistry'),
+        ):
+            header.setVisible(counts[cat] > 0)
+            header._count_label.setText('%d 个' % counts[cat])
+            flow.invalidate()
+
+        total = counts['physics'] + counts['chemistry']
+        self._search_summary.setText(
+            ("找到 %d 个模块" % total) if needle else ("共 %d 个模块" % total))
+        self._empty_hint.setVisible(bool(needle) and total == 0)
+        self.content_layout.activate()
+
+    def _open_first_match(self):
+        """回车打开当前搜索结果中的第一个模块（按置顶与分组顺序）。"""
+        if not self._search_edit.text().strip():
+            return
+        pinned = set(app_cfg.pinnedModules.value or [])
+        for cat in ('physics', 'chemistry'):
+            mods = [m for m in self._modules if m[2] == cat]
+            mods.sort(key=lambda m: (0 if m[1] in pinned else 1, m[1]))
+            for mod in mods:
+                tile = self._tiles.get(mod[1])
+                if tile is not None and tile.isVisible():
+                    self.on_module_clicked(mod[1])
+                    return
+
+    def _build_hero(self):
+        """应用信息头部：图标 + 名称/版本 + 项目信息/使用说明入口。"""
+        hero = QWidget(self)
+        hero.setObjectName("home_hero")
+        row = QHBoxLayout(hero)
+        row.setContentsMargins(22, 16, 18, 16)
+        row.setSpacing(16)
+
+        icon_path = os.path.join(self._img_dir, "icon.ico")
+        app_icon = QIcon(icon_path)
+        if app_icon.isNull():
+            app_icon = FIF.INFO.icon()
+        logo = IconWidget(app_icon, hero)
+        logo.setFixedSize(56, 56)
+        row.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
 
         col = QVBoxLayout()
-        col.setSpacing(2)
-        col.addWidget(BodyLabel("项目信息", card))
+        col.setSpacing(3)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title_row.addWidget(SubtitleLabel("PhysChem-DigitizerP", hero))
+        self._version_pill = CaptionLabel("v%s" % APP_VERSION, hero)
+        self._version_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._version_pill.setFixedHeight(20)
+        title_row.addWidget(self._version_pill)
+        title_row.addStretch(1)
+        col.addLayout(title_row)
         col.addWidget(CaptionLabel(
-            "项目简介 · GPL-3.0 开源 · GitHub / Gitee / GitCode 仓库地址", card))
-        row.addLayout(col, stretch=1)
+            "低成本 · 高精度 物理化学实验数据采集系统", hero))
+        row.addLayout(col, 1)
 
-        chevron = IconWidget(FIF.CHEVRON_RIGHT, card)
-        chevron.setFixedSize(12, 12)
-        row.addWidget(chevron)
+        project_btn = TransparentPushButton(FIF.INFO, "项目信息", hero)
+        project_btn.setFixedHeight(34)
+        project_btn.setIconSize(QSize(16, 16))
+        project_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        project_btn.setToolTip("查看项目简介与 GitHub / Gitee / GitCode 仓库地址")
+        project_btn.clicked.connect(self._open_project_dialog)
+        row.addWidget(project_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        card.setToolTip("点击查看项目简介与仓库地址")
-        card.mousePressEvent = lambda e: self._open_project_dialog()
-        return card
+        manual_btn = TransparentPushButton(FIF.BOOK_SHELF, "使用说明", hero)
+        manual_btn.setFixedHeight(34)
+        manual_btn.setIconSize(QSize(16, 16))
+        manual_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        manual_btn.setToolTip("打开使用说明书（可滚动阅读）")
+        manual_btn.clicked.connect(self._open_manual_dialog)
+        row.addWidget(manual_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._hero = hero
+        self._apply_theme_styles()
+        return hero
+
+    def _build_section_header(self, title):
+        """分组标题：标题 + 模块数量胶囊。"""
+        header = QWidget(self)
+        row = QHBoxLayout(header)
+        row.setContentsMargins(2, 4, 2, 0)
+        row.setSpacing(8)
+
+        label = StrongBodyLabel(title, header)
+        # 只改字体大小，不用 QSS 覆盖：Fluent 标签的颜色规则随主题自动切换，
+        # 整体 setStyleSheet 会把深色模式下的白色文字覆盖成黑色
+        _f = label.font()
+        _f.setPixelSize(16)
+        _f.setBold(True)
+        label.setFont(_f)
+        row.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        pill = CaptionLabel("0 个", header)
+        pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pill.setFixedHeight(20)
+        row.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addStretch(1)
+
+        self._count_pills.append(pill)
+        header._count_label = pill
+        return header
+
+    def _apply_theme_styles(self):
+        """按当前主题刷新头部背景、版本胶囊与数量胶囊（统一中性灰）。"""
+        c = _theme_colors()
+        dark = isDarkTheme()
+        subtle = "rgba(255, 255, 255, 24)" if dark else "rgba(0, 0, 0, 14)"
+        softer = "rgba(255, 255, 255, 20)" if dark else "rgba(0, 0, 0, 10)"
+
+        if self._hero is not None:
+            self._hero.setStyleSheet(
+                "QWidget#home_hero {"
+                "  background: %s;"
+                "  border: 1px solid %s;"
+                "  border-radius: 14px;"
+                "}" % (c['card_bg'], c['card_border']))
+        if self._version_pill is not None:
+            self._version_pill.setStyleSheet(
+                "padding: 1px 8px; border-radius: 9px; background: %s;"
+                "color: %s;" % (subtle, c['text_secondary']))
+        for pill in self._count_pills:
+            pill.setStyleSheet(
+                "padding: 1px 8px; border-radius: 9px; background: %s;"
+                "color: %s;" % (softer, c['text_secondary']))
 
     def _open_project_dialog(self):
         """打开「项目信息」卡片（弹窗，复用同一实例）。"""
@@ -462,36 +650,8 @@ class HomePageWidget(QWidget):
         self._project_dialog.refresh()
         self._project_dialog.exec()
 
-    def _build_manual_entry(self):
-        """操作说明入口卡片：与「项目信息」同款整行卡片，整行可点。"""
-        card = CardWidget(self)
-        card.setCursor(Qt.CursorShape.PointingHandCursor)
-        card.setFixedHeight(76)
-        row = QHBoxLayout(card)
-        row.setContentsMargins(18, 10, 18, 10)
-        row.setSpacing(12)
-
-        icon = IconWidget(FIF.BOOK_SHELF, card)
-        icon.setFixedSize(28, 28)
-        row.addWidget(icon)
-
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        col.addWidget(BodyLabel("操作说明", card))
-        col.addWidget(CaptionLabel(
-            "安装、接线、采集、校准、图表分析与故障排查", card))
-        row.addLayout(col, stretch=1)
-
-        chevron = IconWidget(FIF.CHEVRON_RIGHT, card)
-        chevron.setFixedSize(12, 12)
-        row.addWidget(chevron)
-
-        card.setToolTip("点击打开使用说明书（可滚动阅读）")
-        card.mousePressEvent = lambda e: self._open_manual_dialog()
-        return card
-
     def _open_manual_dialog(self):
-        """打开「操作说明」弹窗（复用同一实例，打开前同步当前主题）。"""
+        """打开「使用说明」弹窗（复用同一实例，打开前同步当前主题）。"""
         if self._manual_dialog is None:
             self._manual_dialog = ManualDialog(self.window())
         self._manual_dialog.apply_theme()
@@ -513,7 +673,7 @@ class HomePageWidget(QWidget):
         密钥 / 局域网 / 鉴权 / 打开仪表盘等完整内容。服务生命周期只由
         开关决定，与卡片展开状态解耦。
         """
-        card = FluentCard("数据接口", expanded=True, icon=FIF.IOT)
+        card = FluentCard("数据接口", expanded=False, icon=FIF.IOT)
         self._data_card = card  # 先持有引用，供构建过程中的 _make_addr_row 等使用
         self._restart_busy = False
 
@@ -521,8 +681,11 @@ class HomePageWidget(QWidget):
         self._data_status_dot = QLabel(card)
         self._data_status_dot.setFixedSize(10, 10)
         self._data_status_text = CaptionLabel("未运行")
-        self._sw_server = SwitchButton("数据接口")
-        self._sw_server.setOnText("数据接口")  # 勾选后标签仍显示名称（默认会变成 On）
+        self._sw_server = SwitchButton("")
+        # 卡片标题已经写明「数据接口」，开关内不再重复文字，只保留状态色
+        self._sw_server.setOnText("")
+        self._sw_server.setOffText("")
+        self._sw_server.setToolTip("开启 / 关闭数据接口")
         self._sw_server.checkedChanged.connect(self._on_server_switch)
         card.add_header_widget(self._data_status_dot)
         card.add_header_widget(self._data_status_text)
@@ -631,8 +794,9 @@ class HomePageWidget(QWidget):
         color = "#2e7d32" if running else "#9e9e9e"
         self._data_status_dot.setStyleSheet(
             "background-color: %s; border-radius: 5px;" % color)
-        self._data_status_text.setText(
-            ("运行中  %s" % plugin.url) if running else "未运行")
+        # 折叠态只显示状态，完整地址在展开后的「本机」行里，避免头部过长
+        self._data_status_text.setText("运行中" if running else "未运行")
+        self._data_status_text.setToolTip(plugin.url if running else "")
         # 开关状态回填（不发信号）
         self._sw_server.blockSignals(True); self._sw_server.setChecked(running); self._sw_server.blockSignals(False)
         self._sw_server.setEnabled(ok)
@@ -892,12 +1056,15 @@ class HomePageWidget(QWidget):
             (self._chem_title, self._chem_flow, chem),
         ):
             title.setVisible(bool(mods))
-            for icon_text, name, _cat, icon_info in mods:
+            title._count_label.setText("%d 个" % len(mods))
+            for mod in mods:
+                icon_text, name, _cat, icon_info = mod[:4]
+                desc = mod[4] if len(mod) > 4 else ''
                 tile = self._tiles.get(name)
                 if tile is None:
                     tile = ModuleFolderTile(
                         name, icon_text, pinned=(name in pinned),
-                        icon_info=icon_info)
+                        icon_info=icon_info, desc=desc)
                     tile.clicked.connect(
                         lambda n=name: self.on_module_clicked(n))
                     tile.pin_btn.toggled.connect(
@@ -910,7 +1077,13 @@ class HomePageWidget(QWidget):
                     tile.pin_btn.blockSignals(False)
                     tile.pin_btn.setToolTip(
                         "取消置顶" if name in pinned else "置顶")
+                    tile.pin_btn.setVisible(
+                        bool(name in pinned) or tile.underMouse())
+                    tile.apply_theme()
                 flow.addWidget(tile)
+
+        # 重建后同步当前搜索条件与数量统计（置顶重排时也走这里）
+        self._apply_search_filter(self._search_edit.text())
 
     def _on_pin_toggled(self, name, checked):
         """图钉切换：更新置顶列表（持久化到 app_config.json）并重排磁贴。"""
@@ -944,22 +1117,30 @@ class HomePageWidget(QWidget):
             pass
 
     def on_module_clicked(self, module_name):
+        # 从搜索结果进入模块后清空关键词，返回主页时恢复完整模块列表
+        if self._search_edit.text():
+            self._search_edit.clear()
         self.module_clicked.emit(module_name)
 
     def apply_theme(self, theme):
-        """主题切换：刷新页面/滚动区背景，重绘磁贴文字图标。
+        """主题切换：刷新页面背景、头部渐变与磁贴图标/徽章。
 
         磁贴为 FluentWidgets 原生组件（CardWidget/PillToolButton/
-        BodyLabel），亮暗主题自动适配；文字图标（make_text_icon）的
-        Normal 状态颜色随主题变化，需按新主题重绘。
+        StrongBodyLabel），亮暗主题自动适配；文字图标（make_text_icon）
+        的 Normal 状态颜色随主题变化，需按新主题重绘；图标徽章与
+        头部渐变按 `_theme_colors()` 重新着色。
         """
         self.scroll.setStyleSheet(scroll_area_style())
-        self.content.setStyleSheet(page_bg_style())
+        self.content.setStyleSheet(
+            "QWidget#home_content { background: %s; }"
+            % _theme_colors()['page_bg'])
+        self._apply_theme_styles()
         for tile in self._tiles.values():
             try:
                 tile.refresh_icon()
+                tile.apply_theme()
             except Exception as e:
-                log.warning("磁贴图标主题刷新失败 [%s]: %s", tile._name, e)
+                log.warning("磁贴主题刷新失败 [%s]: %s", tile._name, e)
         if self._project_dialog is not None:
             self._project_dialog.apply_theme()
 
@@ -1088,12 +1269,8 @@ class ProjectInfoDialog(MessageBoxBase):
          "gitcode.svg", FIF.CODE),
     )
 
-    #: 标签配色（亮色底 + 深色字，明暗主题下都是浅色胶囊，故固定色值）
-    TAGS = (
-        ("GPL-3.0 开源", "#e8f5e9", "#2e7d32"),
-        ("教学实验", "#f3e5f5", "#7b1fa2"),
-        ("模块化架构", "#e3f2fd", "#1565c0"),
-    )
+    #: 标签文案（统一中性灰胶囊，颜色由 apply_theme 按亮/暗主题设置）
+    TAGS = ("GPL-3.0 开源", "教学实验", "模块化架构")
 
     #: 内容超出时的最大高度上限（小屏 / 高 DPI 时内部滚动，不撑破弹窗）
     MAX_SCROLL_H = 320
@@ -1257,15 +1434,12 @@ class ProjectInfoDialog(MessageBoxBase):
         return self._notice
 
     def _build_tags(self):
-        """标签胶囊行（配色固定，亮暗主题下都清晰）。"""
+        """标签胶囊行（中性灰，颜色随主题在 apply_theme 里刷新）。"""
         row = QHBoxLayout()
         row.setSpacing(8)
-        for text, bg, fg in self.TAGS:
+        for text in self.TAGS:
             tag = QLabel(text, self.content)
             tag.setFont(QFont("Segoe UI", 8))
-            tag.setStyleSheet(
-                f"background-color: {bg}; color: {fg};"
-                "border-radius: 9px; padding: 3px 10px;")
             row.addWidget(tag)
             self._tag_labels.append(tag)
         row.addStretch()
@@ -1379,8 +1553,17 @@ class ProjectInfoDialog(MessageBoxBase):
         配色，避免落到默认外观。
         """
         c = _theme_colors()
+        # 内容区与弹窗卡片同色，避免白色卡片里出现一块灰色文字底
         self.content.setStyleSheet(
-            "#projectBody { background: %s; }" % c['content_bg'])
+            "#projectBody { background: %s; }" % c['card_bg'])
+        # 标签胶囊统一中性灰，避免弹窗里出现多种装饰色
+        tag_bg = ("rgba(255, 255, 255, 24)" if isDarkTheme()
+                  else "rgba(0, 0, 0, 10)")
+        for tag in self._tag_labels:
+            tag.setStyleSheet(
+                "background-color: %s; color: %s;"
+                "border-radius: 9px; padding: 3px 10px;"
+                % (tag_bg, c['text_secondary']))
         # 地址卡片内的行间细线统一上色，暗色主题下不会残留亮白细线
         for line in self._separators:
             line.setStyleSheet(
@@ -1409,7 +1592,7 @@ class ProjectInfoDialog(MessageBoxBase):
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
                 background: transparent;
             }}
-        """.format(sep=c['separator'], bg=c['content_bg'],
+        """.format(sep=c['separator'], bg=c['card_bg'],
                    handle=c['text_hint'], handle_hover=c['text_secondary']))
 
 
@@ -3029,7 +3212,9 @@ class MainWindow(FluentWindow):
             self.modules[info['name']] = widget
             self.module_widgets.append(widget)
 
-            home_modules.append((info['icon'], info['name'], info['category'], info))
+            home_modules.append((
+                info['icon'], info['name'], info['category'], info,
+                self._get_module_desc(info['name'])))
 
         # 设置（始终在最后）—— 用 FluentIcon.SETTING 注册到导航底部
         # 用 FluentWidgets SettingCard 系列组件实现的真实设置页
@@ -3051,6 +3236,9 @@ class MainWindow(FluentWindow):
 
         # 默认显示主页
         self.switchTo(home_page)
+        # 全局 Ctrl+K：任意页面切回主页并聚焦模块搜索框
+        self._search_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._search_shortcut.activated.connect(self._focus_home_search)
 
         # === 内核注册表（HTTP / MCP / CLI 直接调用内核）===
         # View 只持有内核；外部接口通过 KernelRegistry 拿到同一个内核实例，
@@ -3168,7 +3356,7 @@ class MainWindow(FluentWindow):
             '超声波位移': '测量物体位移和运动轨迹',
             '超声波速度': '回声定位法测量物体速度',
             '力传感器': 'HX711 力/质量传感器测量',
-            '电压传感器': 'ADC 电压采集与分压电路换算',
+            '电压传感器': 'ADC 电压采集与分压换算',
             'pH传感器': '测量溶液酸碱度',
             '电流传感器': 'ADC 原始数据采集',
         }
@@ -3183,6 +3371,15 @@ class MainWindow(FluentWindow):
         """主页模块卡片点击 → 切换到对应模块"""
         if module_name in self.modules:
             self.switchTo(self.modules[module_name])
+
+    def _focus_home_search(self):
+        """Ctrl+K：切回主页并把焦点交给搜索框。"""
+        home = self.modules.get("主页")
+        if home is None:
+            return
+        if self.stackedWidget.currentWidget() is not home:
+            self.switchTo(home)
+        QTimer.singleShot(0, home.focus_search)
 
     def change_app_theme(self, theme):
         """切换应用主题（light/dark/auto）：统一走 core.set_app_theme_mode。
