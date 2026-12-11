@@ -48,6 +48,10 @@
 """
 
 import os
+import shutil
+import sys
+import sysconfig
+import tempfile
 from PyInstaller.utils.hooks import collect_data_files
 
 # 项目根 = spec 所在目录（SPECPATH 由 PyInstaller 注入）。
@@ -124,6 +128,47 @@ for _pkg in _VENDOR_PACKAGES:
         # 内嵌目录缺失：退回已安装的同名包（开发机常见），与运行时回退路径一致
         vendor_datas += collect_data_files(_pkg)
 
+# --- Linux：GL / EGL 兜底库（收进 _internal/gl_fallback/，不覆盖宿主版本）---
+# libQt6Gui.so.6 的 NEEDED 里硬依赖 libEGL.so.1，而 PyInstaller 不会打包系统图形栈：
+# 干净系统（Ubuntu 24.04 很常见——自带 libgl1/mesa 却没装 libegl1）会在
+# import PySide6 阶段直接崩（ImportError: libEGL.so.1）。
+# 这里把 glvnd 的入口库按 SONAME 文件名收进独立目录，**不**放进 _internal/ 根目录，
+# 否则会无条件覆盖宿主自带版本（旧发行版 glibc 偏老时反而加载失败）；
+# 只有系统确实缺库时，才由包根的 run-linux.sh 把它追加到 LD_LIBRARY_PATH。
+# 注意：libEGL 只是分发入口，真正的实现（mesa 的 libEGL_mesa.so.0 + dri 驱动）
+# 仍由宿主提供，所以这不是「零依赖」，只是补上最常见的那个缺口。
+gl_fallback_datas = []
+if sys.platform.startswith('linux'):
+    _GL_SONAMES = (
+        'libEGL.so.1', 'libGL.so.1', 'libGLX.so.0',
+        'libGLdispatch.so.0', 'libOpenGL.so.0',
+    )
+
+    def _find_system_lib(soname):
+        """在常见系统库目录里按 SONAME 找库，返回真实文件路径（找不到返回 None）。"""
+        dirs = []
+        multiarch = sysconfig.get_config_var('MULTIARCH')
+        for base in ('/usr/lib', '/lib'):
+            if multiarch:
+                dirs.append(os.path.join(base, multiarch))
+        dirs += ['/usr/lib64', '/lib64', '/usr/lib', '/lib']
+        for d in dirs:
+            candidate = os.path.join(d, soname)
+            if os.path.exists(candidate):
+                return os.path.realpath(candidate)
+        return None
+
+    # 拷成 SONAME 文件名的普通文件再入包：PyInstaller 对符号链接的处理不稳定，
+    # 而运行时动态链接器只认 SONAME（libEGL.so.1 这种名字）。
+    _gl_stage = tempfile.mkdtemp(prefix='pcd-gl-fallback-')
+    for _soname in _GL_SONAMES:
+        _src = _find_system_lib(_soname)
+        if _src is None:
+            continue
+        _staged = os.path.join(_gl_stage, _soname)
+        shutil.copyfile(_src, _staged)
+        gl_fallback_datas.append((_staged, 'gl_fallback'))
+
 datas = (
     sensor_datas
     + plugin_datas
@@ -141,6 +186,8 @@ datas = (
     # 主页「操作说明」弹窗读取的 Markdown 说明书：
     # main.ManualDialog._manual_path() 打包后按 _MEIPASS/docs/user-manual.md 查找
     + [(os.path.join(ROOT, 'docs', 'user-manual.md'), 'docs')]
+    # GL / EGL 兜底库（仅 Linux 且构建机确实有这些库时才有内容）
+    + gl_fallback_datas
 )
 # docs/ 下其余文件（README 截图 png、设计文档）运行时用不到，不打包以控包体。
 # sensor_config.json / app_config.json 属于运行期状态，首次启动自动生成，不打包。
@@ -191,3 +238,41 @@ coll = COLLECT(
     upx=False,
     name='PhysChem-DigitizerP',
 )
+
+# --- Linux：生成包根启动器 run-linux.sh（COLLECT 之后写，落在 dist/<name>/ 根）---
+# 作用：系统缺 libEGL.so.1 时自动把 _internal/gl_fallback 追加到 LD_LIBRARY_PATH；
+# 系统本来就有该库时什么都不做，直接 exec 主程序（不覆盖宿主版本）。
+if sys.platform.startswith('linux'):
+    _RUN_LINUX_SH = '''#!/bin/sh
+# PhysChem-DigitizerP Linux 启动器
+# 用法：./run-linux.sh            启动 GUI
+#       ./run-linux.sh headless   启动无界面模式（不依赖图形库）
+# 系统缺少 libEGL.so.1 时，自动启用包内 _internal/gl_fallback 兜底库；
+# 系统已有该库时不做任何改动，直接启动主程序。
+set -e
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+have_egl() {
+    if command -v ldconfig >/dev/null 2>&1; then
+        ldconfig -p 2>/dev/null | grep -q 'libEGL\\.so\\.1' && return 0
+    fi
+    for d in /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /lib/x86_64-linux-gnu /lib64 /lib; do
+        [ -e "$d/libEGL.so.1" ] && return 0
+    done
+    return 1
+}
+
+if ! have_egl; then
+    echo "[run-linux] 系统未找到 libEGL.so.1，启用包内 _internal/gl_fallback" >&2
+    LD_LIBRARY_PATH="$DIR/_internal/gl_fallback${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH
+fi
+
+exec "$DIR/PhysChem-DigitizerP" "$@"
+'''
+    _dist_dir = os.path.join(ROOT, 'dist', 'PhysChem-DigitizerP')
+    _launcher = os.path.join(_dist_dir, 'run-linux.sh')
+    os.makedirs(_dist_dir, exist_ok=True)
+    with open(_launcher, 'w', encoding='utf-8') as _fh:
+        _fh.write(_RUN_LINUX_SH)
+    os.chmod(_launcher, 0o755)
