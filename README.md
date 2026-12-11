@@ -51,24 +51,40 @@ Linux 发行包是 onedir 绿色目录包：`PhysChem-DigitizerP-<版本>-linux-
 ```bash
 tar -xzf PhysChem-DigitizerP-*-linux-x86_64.tar.gz
 cd PhysChem-DigitizerP-*/
-./run-linux.sh              # 推荐：启动 GUI（系统缺库时自动兜底）
-./run-linux.sh headless     # 无界面模式：只起内核 + 浏览器仪表盘
+./PhysChem-DigitizerP           # 启动 GUI
+./PhysChem-DigitizerP headless  # 无界面模式：只起内核 + 浏览器仪表盘
 ```
+
+**第一步：先用系统包补图形库（推荐）**。GUI 走 Qt 的图形栈，干净系统上装一个包最稳：
+
+```bash
+sudo apt install libegl1        # Debian / Ubuntu
+sudo dnf install mesa-libEGL    # Fedora / RHEL / CentOS
+```
+
+装完直接 `./PhysChem-DigitizerP` 即可。
+
+**装不了时**（没有 root、精简容器、离线环境）再改用包根的 `./run-linux.sh`：
+它检测到系统缺 `libEGL.so.1` 就自动启用包内 `_internal/gl_fallback/` 兜底库，
+系统已有该库时什么都不做、照常启动。
 
 | 场景 | 做法 |
 |------|------|
-| 正常桌面 | `./run-linux.sh`（等价于直接 `./PhysChem-DigitizerP`） |
-| 报 `ImportError: libEGL.so.1` | 用 `./run-linux.sh`，它会自动启用包内 `_internal/gl_fallback/`；也可 `sudo apt install libegl1`，或手动 `LD_LIBRARY_PATH=$PWD/_internal/gl_fallback ./PhysChem-DigitizerP` |
-| 服务器 / 无显示器 | `./run-linux.sh headless`（零额外依赖），或 `QT_QPA_PLATFORM=offscreen ./run-linux.sh` 做冒烟测试 |
+| 正常桌面 | `sudo apt install libegl1` 后直接 `./PhysChem-DigitizerP` |
+| 报 `ImportError: libEGL.so.1` | **首选 `sudo apt install libegl1`**；装不了再用 `./run-linux.sh`（自动启用包内 `_internal/gl_fallback/`），或手动 `LD_LIBRARY_PATH=$PWD/_internal/gl_fallback ./PhysChem-DigitizerP` |
+| 服务器 / 无显示器 | `./PhysChem-DigitizerP headless`（零额外依赖），或 `QT_QPA_PLATFORM=offscreen ./PhysChem-DigitizerP` 做冒烟测试 |
 | 容器 / 无 FUSE | 本包是目录包不是 AppImage，没有挂载问题，直接跑 |
 
 **包内已自带**（不用装）：PySide6/Qt 运行库、libX11、libxcb 全家（含 cursor / icccm /
 image / keysyms / xkb）、libxkbcommon(+x11)、libdbus、libfontconfig、libfreetype、
 Python 解释器（libpython3.12）。
 
-**仍需宿主提供**：`libEGL.so.1`（缺了就用 `run-linux.sh` 兜底）、mesa 的 GL 实现
-（`libEGL_mesa.so.0` + dri 驱动，桌面系统一般自带）、基础 `libc` / `libxcb`。
+**仍需宿主提供**：`libEGL.so.1`（**优先用系统包 `libegl1`**，装不了再用 `run-linux.sh` 兜底）、
+mesa 的 GL 实现（`libEGL_mesa.so.0` + dri 驱动，桌面系统一般自带）、基础 `libc` / `libxcb`。
 
+> 包内兜底库只是**应急手段**：它只补 glvnd 的入口库，GL 实现仍靠宿主 mesa；
+> 能装系统包就优先装系统包（版本与宿主 mesa 匹配，长期更稳）。
+>
 > `run-linux.sh` 只在**系统确实缺** `libEGL.so.1` 时才把 `_internal/gl_fallback`
 > 追加到 `LD_LIBRARY_PATH`；系统自带时不覆盖，避免旧发行版 glibc 偏老时反而加载失败。
 >
@@ -827,7 +843,7 @@ python ./src/test_serial.py
 | 主页「数据接口」卡片灰显 | flask 未安装 | `pip install flask` 后重启程序 |
 | 仪表盘能打开但图表空白 | 打包时漏收 `../src/flaskserver/web/echarts.min.js` | 用仓库内的 `PhysChem-DigitizerP.spec` 重新打包（插件目录是整目录收集的） |
 | 打包后模块卡片/侧边栏图标变成文字 | 打包时漏收各模块目录下的 `assets/*.svg`（`main.module_icon_path()` 按模块文件同级 `assets/` 取图） | 用仓库内的 `PhysChem-DigitizerP.spec` 重新打包（已整目录收集 `src/sensors/*/assets/`）；也可直接把 svg 复制到产物 `_internal/sensors/<模块>/assets/` 下免重打包 |
-| Linux 预打包版启动报 `ImportError: libEGL.so.1` | 系统没装 `libegl1`（PyInstaller 不打包系统图形栈，而 `libQt6Gui` 硬依赖它） | 用包根的 `./run-linux.sh` 启动（自动启用 `_internal/gl_fallback` 兜底库），或 `sudo apt install libegl1`（详见 3.1.3） |
+| Linux 预打包版启动报 `ImportError: libEGL.so.1` | 系统没装 `libegl1`（PyInstaller 不打包系统图形栈，而 `libQt6Gui` 硬依赖它） | **首选 `sudo apt install libegl1`**（或 `sudo dnf install mesa-libEGL`）；装不了（无 root / 精简容器 / 离线）再用包根的 `./run-linux.sh`，它会自动启用 `_internal/gl_fallback` 兜底库（详见 3.1.3） |
 | 启动报 `ModuleNotFoundError: qfluentwidgets` | `src/` 下的内嵌组件库目录被删了，且 pip 也没装 | 从仓库恢复 `src/qfluentwidgets`、`src/qframelesswindow`、`src/darkdetect` 三个目录；或 `pip install PySide6-Fluent-Widgets` 走回退路径 |
 | 组件库版本不对 / 界面控件异常 | `src/` 内嵌副本与 pip 已装版本混用 | 内嵌存在时永远用内嵌。想用 pip 的新版，把 `src/` 里那三个目录临时挪走；想回内嵌版挪回来（详见 3.2.3） |
 
