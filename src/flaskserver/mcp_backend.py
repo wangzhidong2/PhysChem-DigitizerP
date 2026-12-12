@@ -121,6 +121,19 @@ def redirect_logs_to_stderr():
     stdio 传输下 stdout 是 MCP 协议通道，任何一行非 JSON 输出都会让客户端
     解析失败；而 core 的默认控制台 handler 写的是 stdout，必须在启动前改道。
     """
+    # core 的控制台 handler 是**懒创建**的（首次 setup_logging 时才 new 一个
+    # StreamHandler(sys.stdout) 并挂到 logger 上）。若此处直接扫描改道，此时
+    # handler 还不存在 → 改道空转；等 build_registry() 里 setup_logging()
+    # 真的建出 handler，它绑定的是真正的 sys.stdout，于是「已加载内核」这类
+    # 日志会写进 stdio 协议通道，客户端解析直接报 Invalid JSON。
+    # 因此先把 core 的 handler 催生出来（enabled=None 保持现有开关状态），
+    # 再统一改道到 stderr。
+    _core = sys.modules.get('core')
+    if _core is not None:
+        try:
+            _core.setup_logging(enabled=None)
+        except Exception:
+            pass
     loggers = [logging.getLogger()]
     for name in list(logging.root.manager.loggerDict):
         loggers.append(logging.getLogger(name))
