@@ -15,7 +15,7 @@
 [![点击加入 QQ 交流群（群号 594232082）](docs/images/qq-group-badge.svg)](https://qun.qq.com/universal-share/share?ac=1&authKey=W3UYA8Yg0FZSETkgFNg0Hb7fBObSX5wzeBhEayqdJKZ%2BiJsoaIWEMKOppOefA6ZX&busi_data=eyJncm91cENvZGUiOiI1OTQyMzIwODIiLCJ0b2tlbiI6IjJBdDRTNFJ2YWE5cVUzMzhKL0dWSWR4b3EvaUt5NFhzVkcvTGJtTHNmSk5yMzN2STJFZ0dhSnM0blJmUUhJbmciLCJ1aW4iOiIzOTYxMzEzNDg1In0%3D&data=iFx39SO9DQYYORram8aG2Wubsu19mSpAmh7VnrlW_3MAEub8JdWcw2Qkgoiz39TbPspTQaNdf13fL0Sd6lPM2w&svctype=4&tempid=h5_group_info)
 ## [操作手册用户版](./docs/user-manual.md)
 
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/8b40706c-3ba8-4e17-bb6f-1860efdb9a05/image.png 'image.png')
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/a2d425a3-0c3e-4974-994a-28496f1616df/image.png 'image.png')
 
 >## 1.写在前面
 >雷军：“一个小时后，动手能力强的MIUI负责人洪锋便做好一台净化器——他仅在家中的电风扇里面挂了三层过滤网。”
@@ -34,7 +34,7 @@
 - **现代化界面**：`PySide6 `+`Fluent-widgets`库图形界面，UI美观，尽可能的复刻`fluent design`；**字体可换**（内嵌 MiSans，也可从系统字体里任选，见 6.9）
 - **数据接口**：可选插件把数据开放给 **AI Agent**（REST / MCP）与**浏览器仪表盘**，手机也能看（见 6.10）；Agent 接入步骤见 6.11
 
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/5e684b3a-bff0-4c48-8284-f5a23525a62a/image.png 'image.png')
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/757b48b2-9539-4e2a-b29d-904b8ad67277/image.png 'image.png')
 ## 3.快速上手上位机
 ### 3.1.使用预打包文件（无需配置环境）
 #### 3.1.1.在 releases 页面下载打包好的程序
@@ -880,15 +880,15 @@ python ./src/test_serial.py
 
 ## 10.软件界面
 
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/e7d3888f-da91-4db5-aee3-5100408917c3/image.png 'image.png')  主页
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/7313933f-bb07-4691-9939-af60d01c1896/image.png 'image.png')  ph
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/05928b47-cb1b-4590-9675-a88ef8d097d5/image.png 'image.png')  主页
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/69b43cf0-a0de-413f-9ef5-cc8d89a0dc91/image.png 'image.png') ph
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/cd961db4-69ad-4a86-91b8-7c1bf6d550c6/image.png 'image.png') 力
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/536e3d5c-b904-4cd3-a0c0-001c3e635cc5/image.png 'image.png')
 电压
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/97d87d7d-ab8a-44ba-960a-87556c20454a/image.png 'image.png') 电流
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/6298a83d-4c05-43bc-9ec9-ec97bf0c0469/image.png 'image.png') 距离
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/c18e0bc1-a84f-43b3-baf0-523489428314/image.png 'image.png') 速度
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/3b7ce065-f78b-4fa0-8c01-cf3352e6de0c/image.png 'image.png') 设置
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/7fd80ac5-4dc9-4178-b63c-ef26f21cb7a7/image.png 'image.png')设置
 ## 许可证
 
 本项目采用 `GNU General Public License v3.0 `- 详见 [LICENSE](LICENSE) 文件
