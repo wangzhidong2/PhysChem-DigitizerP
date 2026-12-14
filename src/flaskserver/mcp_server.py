@@ -517,7 +517,8 @@ def set_parameter(
 @mcp.tool(annotations=WRITE, structured_output=True)
 def connect_device(
     module: Annotated[str, Field(description='模块 key')],
-    mode: Annotated[Literal['模拟器', '串口'], Field(description='连接方式')],
+    mode: Annotated[Literal['模拟器', '串口', '有线串口'], Field(
+        description='连接方式；可直接传 get_status 里 connection.modes 的值')],
     port: Annotated[str | None, Field(description='串口名，如 COM3；模拟器可省略')] = None,
     channel_id: Annotated[int | None, Field(description='只连某一路通道')] = None,
 ) -> OpResult:
@@ -530,10 +531,26 @@ def connect_device(
         backend = get_backend()
         before = backend.status(module)
         bconn = before.get('connection') or {}
+        bstate = before.get('state') or {}
         prev_port = (bconn.get('port') or '').strip()
         prev_mode = bconn.get('mode') or ''
+        prev_connected = bool(bstate.get('connected'))
+        if channel_id is not None:
+            # 指定通道时，回滚与「沿用已保存端口」都要以该通道为准：
+            # connection 是模块级（第 1 路）信息，拿它会给别的通道用错端口。
+            for _c in (bstate.get('channels') or []):
+                if _c.get('id') == channel_id:
+                    prev_mode = '串口' if _c.get('mode') == 'serial' else '模拟器'
+                    prev_port = (_c.get('port') or '').strip()
+                    prev_connected = bool(_c.get('connected'))
+                    break
         target = (port or prev_port or '').strip()
-        if mode == '串口' and not target:
+        # get_status 的 connection.modes / connection.mode 下发的是「有线串口」，
+        # 内核也接受这个别名（core.add_channel 的 mode 归一化）。这里先归一，
+        # 否则下面按 mode == '串口' 判断的分支会错走模拟器逻辑：
+        # 串口不校验端口、不做跨进程抢占预检、提示语也会说成「模拟器」。
+        serial = mode in ('串口', '有线串口')
+        if serial and not target:
             raise BackendError(
                 'missing_parameter', '串口模式需要 port，当前也没有已保存的端口',
                 hint='先调用 get_status，从 connection.ports 里选一个端口名',
@@ -544,7 +561,7 @@ def connect_device(
         # 注意：换到另一个端口时同样要查（"已连着 A 现在要连 B" 也要防抢）。
         held_by_self = any((c.get('port') or '').strip() == target and c.get('connected')
                            for c in (before.get('state', {}).get('channels') or []))
-        if mode == '串口' and target and backend.kind == 'local' and not held_by_self:
+        if serial and target and backend.kind == 'local' and not held_by_self:
             owners = backend.serial_owners(force=True)
             holder = owners.get(target)
             if holder:
@@ -556,7 +573,7 @@ def connect_device(
                           '共享同一个内核；或先在桌面端断开该通道'),
                     data={'port': target, 'holder': holder, 'owners': owners})
 
-        params = {'mode': mode, 'connect': True}
+        params = {'mode': '串口' if serial else '模拟器', 'connect': True}
         if port:
             params['port'] = port
         if channel_id is not None:
@@ -567,21 +584,62 @@ def connect_device(
             st = backend.status(module)
             return st, st['state']
 
+        def channel_of(state):
+            """目标通道快照：给了 channel_id 按 id 取，否则取第 1 路（与内核默认一致）。"""
+            chans = state.get('channels') or []
+            if channel_id is not None:
+                for c in chans:
+                    if c.get('id') == channel_id:
+                        return c
+                return {}
+            return chans[0] if chans else {}
+
+        def connected_of(state):
+            """目标通道是否真的连上了。
+
+            state['connected'] 是模块级聚合值（任意一路连着即为 True）。多通道模块
+            里第 1 路早就连着、只有第 2 路在连时，模块级恒为 True，会把「通道 2
+            没连上」误报成「已连接（串口）」，连带跳过回滚。
+            """
+            if channel_id is not None:
+                return bool(channel_of(state).get('connected'))
+            return bool(state.get('connected'))
+
         # 串口在后台线程打开，失败时 connected 会先置真再回滚：
         # 必须等一小段再判，否则会把「打不开的 COM9」报成「已连接」。
         time.sleep(0.15)
         st, state = probe()
-        if state['connected'] and mode == '串口':
+        if connected_of(state) and serial:
             time.sleep(0.3)
             st, state = probe()
 
-        if not state['connected']:
+        connected = connected_of(state)
+        if not connected:
             # 回滚端口，避免坏端口写进配置后，后续不带 port 的调用继续踩坑
             rollback = {'mode': prev_mode or '模拟器'}
             if prev_port:
                 rollback['port'] = prev_port
+            # 回滚必须带 channel_id：缺省时内核作用于 channels[0]，
+            # 「回滚第 2 路」会写坏第 1 路的端口并把它断开。
+            if channel_id is not None:
+                rollback['channel_id'] = channel_id
+            if prev_connected:
+                # 失联前本来是连着的：回滚也要把它连回来，否则一次失败的
+                # 切换会连带把原本正常的通道断掉。
+                rollback['connect'] = True
             try:
                 backend.command(module, 'set_connection', rollback)
+                if not prev_port:
+                    # core 的 set_connection 是 `if params.get('port')` 才写盘，
+                    # 传空串清不掉刚写进去的坏端口；只有 update_channel 能把它置空。
+                    # 不清的话「沿用已保存端口」会让后续调用一直重试同一个坏端口。
+                    cid = channel_id
+                    if cid is None:
+                        chans = before.get('state', {}).get('channels') or [{}]
+                        cid = chans[0].get('id')
+                    if cid is not None:
+                        backend.command(module, 'update_channel',
+                                        {'channel_id': cid, 'fields': {'port': ''}})
             except Exception:
                 pass
             holder = (backend.serial_owners(force=True) or {}).get(target)
@@ -605,12 +663,15 @@ def connect_device(
                       'previous': {'mode': prev_mode, 'port': prev_port},
                       'ports': bconn.get('ports') or []})
 
-        data = {'connected': True,
-                'mode': st.get('connection', {}).get('mode'),
-                'port': st.get('connection', {}).get('port'),
+        ch = channel_of(state)
+        data = {'connected': connected,
+                'mode': ('串口' if ch.get('mode') == 'serial' else '模拟器')
+                        if ch else st.get('connection', {}).get('mode'),
+                'port': ch.get('port') if ch else st.get('connection', {}).get('port'),
+                'channel_id': ch.get('id') if ch else channel_id,
                 'reused_port': bool(not port and target),
                 'channels': state.get('channels')}
-        if mode == '串口':
+        if serial:
             msg = '已连接（串口 %s）' % data['port'] if data['port'] else '已连接（串口）'
             if not port and target:
                 msg += '，沿用已保存端口 %s' % target
