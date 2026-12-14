@@ -28,7 +28,7 @@ import _vendor_boot  # noqa: E402  (有意放在 Qt / 组件库导入之前)
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QPushButton, QFrame, QSizePolicy, QTextEdit,
     QApplication, QScrollArea, QListWidget, QListWidgetItem,
-    QStyledItemDelegate, QStyle, QStackedWidget, QSplitter,
+    QStyledItemDelegate, QStyle, QStackedWidget, QSplitter, QStyleOptionViewItem,
 )
 from PySide6.QtCore import (Qt, Signal, QThread, QPoint, QSize, QTimer,
                             QEvent, QAbstractNativeEventFilter)
@@ -54,7 +54,8 @@ with _contextlib.redirect_stdout(_io.StringIO()):
         isDarkTheme, qconfig, QConfig, ConfigItem, OptionsConfigItem, OptionsValidator,
         ConfigSerializer,
         ExpandGroupSettingCard, FluentIcon, RadioButton, CheckBox, FlowLayout,
-        AdaptiveFlowLayout, SegmentedWidget, SmoothScrollArea,
+        AdaptiveFlowLayout, SegmentedWidget, SmoothScrollArea, SmoothScrollDelegate,
+        IndicatorMenuItemDelegate,
     )
 from qfluentwidgets.components.dialog_box import ColorDialog
 
@@ -828,7 +829,7 @@ def fluent_message_box(parent, title, text):
 # 列出**系统已安装的全部字体**（Qt6 在中文系统上直接返回本地化名称，
 # 如「微软雅黑」「宋体」「楷体」「隶书」，无需查注册表映射），用字体
 # 自身的字形渲染每个条目，右侧实时预览选中效果。
-# 列表用 QListWidget + 自绘 delegate：全量字体只创建轻量条目对象，
+# 列表用 QListWidget（滚动条由 fluent 代理接管）+ 自绘 delegate：全量字体只创建轻量条目对象，
 # 不逐个实例化控件，200+ 字体下依然流畅。
 # ============================================================
 def _has_cjk(text):
@@ -869,6 +870,77 @@ class _FontItemDelegate(QStyledItemDelegate):
         return QSize(0, 34)
 
 
+class _FontMenuItemDelegate(IndicatorMenuItemDelegate):
+    """下拉项：用该字体自身的字形画字体名（仿 Word 字体框）。
+
+    与菜单默认代理的差别只有一处：绘制前把 option 的字体换成条目对应的
+    字体族；选中高亮、左侧指示条、悬停色仍沿用 fluent 的实现。
+    """
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        opt.font = QFont(option.font)
+        family = index.data(Qt.ItemDataRole.DisplayRole) or ''
+        if family and family != FontComboBox.DEFAULT_TEXT:
+            opt.font.setFamilies([family])
+        super().paint(painter, opt, index)
+
+
+class FontComboBox(ComboBox):
+    """字体下拉框：不弹独立对话框，条目用各自字体渲染。
+
+    代替原来的「选择…」按钮 + FontPickerDialog：点开下拉即可见到每个字体名
+    以自身字形书写，选中即生效；收起后的显示态同样用当前字体的字形。
+    """
+
+    DEFAULT_TEXT = "系统默认"
+
+    def __init__(self, current='', parent=None):
+        super().__init__(parent=parent)
+        # fluent 给 ComboBox 设的 QSS 里带 font-family，会盖过 setFont()，
+        # 收起态的字形只能用样式表改。这里把库给的原始 QSS 留底，每次重拼。
+        self._base_qss = self.styleSheet()
+        self._families = list_font_families()
+        self.addItems([self.DEFAULT_TEXT] + self._families)
+        self.setMinimumWidth(220)
+        self.setMaximumWidth(340)
+        self.setCurrentFamily(current)
+
+    def _createComboMenu(self):
+        menu = super()._createComboMenu()
+        menu.view.setItemDelegate(_FontMenuItemDelegate(menu.view))
+        return menu
+
+    def setCurrentFamily(self, family):
+        """按配置值定位条目；本机没有该字体时落回「系统默认」。
+
+        这里不回改配置：配置存的是用户原始选择，换到装了该字体的
+        机器上仍能生效（缺失时由 core 回退内嵌 MiSans 并记警告）。
+        """
+        family = '' if family is None else str(family).strip()
+        index = self.findText(family) if family else 0
+        self.setCurrentIndex(index if index >= 0 else 0)
+        self._apply_display_font(family)
+
+    def currentFamily(self):
+        """当前选择的字体族名；空串表示系统默认。"""
+        text = self.currentText()
+        return '' if text == self.DEFAULT_TEXT else text
+
+    def _apply_display_font(self, family):
+        """收起态也用它自己的字形显示（字体不存在时保持界面默认字体）。
+
+        用 QSS 而不是 setFont()：fluent 的 ComboBox 样式表里有 font-family，
+        样式表优先级高于控件字体，setFont() 在收起态不会生效。
+        """
+        if family and family in self._families:
+            self.setStyleSheet(
+                self._base_qss + '\nQPushButton { font-family: "%s"; }' % family)
+        else:
+            self.setStyleSheet(self._base_qss)
+        self.update()
+
+
 class FontPickerDialog(Dialog):
     """字体选择对话框（搜索框 + 字体自身字形列表 + 实时预览）。
 
@@ -899,6 +971,10 @@ class FontPickerDialog(Dialog):
         # ---- 字体列表（自绘条目，字体名用其自身字形） ----
         self.list_widget = QListWidget(self)
         self.list_widget.setItemDelegate(_FontItemDelegate(self.list_widget))
+        # 滚动条交给 fluent 代理接管（与库内 ListWidget 的做法一致）。
+        # 不能直接换成 fluent ListWidget：它要求自带 delegate 提供
+        # setSelectedRows/setHoverRow，与本处自绘的 _FontItemDelegate 冲突。
+        self._list_scroll_delegate = SmoothScrollDelegate(self.list_widget)
         # 行高固定：让 Qt 只问一次 sizeHint，而不是每个条目问一遍
         self.list_widget.setUniformItemSizes(True)
         self.list_widget.setMinimumWidth(300)
@@ -3052,7 +3128,7 @@ class AIChatDialog(Dialog):
         self.textLayout.addWidget(top_w)
 
         # ---- 对话区（滚动的左右气泡） ----
-        self.chat_scroll = QScrollArea(self)
+        self.chat_scroll = SmoothScrollArea(self)
         self.chat_scroll.setWidgetResizable(True)
         self.chat_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)

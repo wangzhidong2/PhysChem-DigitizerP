@@ -37,7 +37,7 @@ import _vendor_boot  # noqa: E402
 
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QFrame, QScrollArea, QTextBrowser,
+    QPushButton, QFrame, QTextBrowser,
     QFileDialog,
 )
 from PySide6.QtCore import Qt, Signal, QSize, QRect, QTimer, QUrl, QEvent, QObject
@@ -61,6 +61,7 @@ with _contextlib.redirect_stdout(_io.StringIO()):
         qconfig, LineEdit, SearchLineEdit,
         CardWidget, IconWidget, PillToolButton, CheckBox,
         ToolTipFilter, TransparentToolButton, TransparentPushButton,
+        SmoothScrollArea,
     )
 
 
@@ -95,7 +96,7 @@ from core_ui import (
     set_data_record_max_lines,
     # 应用字体：内嵌 MiSans 注册 / 解析 / 应用 / 系统字体选择器
     load_embedded_font, apply_app_font,
-    resolve_app_font_family, available_font_families, FontPickerDialog,
+    available_font_families, FontComboBox,
     # FlowLayout 安全子类（takeAt 返回 QLayoutItem，避免 PySide6 运行时警告）
     SafeAdaptiveFlowLayout,
     # 数字框必须用 core_ui 的修复版：库原生 SpinBox 的文字区未加入布局，
@@ -412,7 +413,7 @@ class HomePageWidget(QWidget):
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
-        self.scroll = QScrollArea(self)
+        self.scroll = SmoothScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet(scroll_area_style())
@@ -1376,7 +1377,7 @@ class ProjectInfoDialog(MessageBoxBase):
 
         # 末尾伸缩项放在滚动区之外（见 _fit_scroll 的说明），这里不留空白
 
-        self._scroll = QScrollArea(self)
+        self._scroll = SmoothScrollArea(self)
         self._scroll.setWidgetResizable(True)
         self._scroll.setFrameShape(QFrame.NoFrame)
         self._scroll.setHorizontalScrollBarPolicy(
@@ -2083,7 +2084,7 @@ class SettingsWidget(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        self._scroll = QScrollArea(self)
+        self._scroll = SmoothScrollArea(self)
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._scroll.setStyleSheet(scroll_area_style())
@@ -2227,11 +2228,11 @@ class SettingsWidget(QWidget):
         return card
 
     def _build_font_card(self):
-        """应用字体卡片：默认内嵌 MiSans，点「选择…」打开系统字体选择器。
+        """应用字体卡片：内嵌下拉框，字体名用其自身字形渲染。
 
-        选择器列出系统已安装的**全部字体**（Qt6 在中文系统上直接给出
-        本地化名称：微软雅黑 / 宋体 / 楷体 / 隶书…），用字体自身字形
-        渲染条目并实时预览——与 Word 的字体下拉同思路，不局限几个预设。
+        下拉框列出系统已安装的**全部字体**（Qt6 在中文系统上直接给出
+        本地化名称：微软雅黑 / 宋体 / 楷体 / 隶书…），每个条目用该字体
+        自己的字形书写，选中即应用——与 Word 的字体框同思路，不局限预设。
 
         MiSans 以 assets/fonts/MiSans-Regular.ttf 独立文件随程序分发，
         启动时注册进 Qt，因此不依赖本机是否装过该字体。
@@ -2240,31 +2241,18 @@ class SettingsWidget(QWidget):
         等宽字体（数据记录 / 原始数据读数）不随此项变化——见 core.MONO_FONT_FAMILY。
         """
         card = SettingCard(FIF.FONT, "应用字体",
-                           "点「选择…」从系统已装字体中挑选（仿 Word 字体列表）",
+                           "从下拉框选择系统已装字体，字体名以该字体本身显示",
                            None)
-        # 当前字体名用其自身字形显示，一眼看出效果
-        preview = BodyLabel("")
-        preview.setMinimumWidth(190)
-        card.hBoxLayout.addWidget(preview)
-        pick_btn = PushButton("选择…", card)
-        pick_btn.setFixedHeight(30)
-        pick_btn.clicked.connect(self._on_pick_font)
-        card.hBoxLayout.addWidget(pick_btn)
+        combo = FontComboBox(str(app_cfg.fontFamily.value or ''), card)
+        combo.setFixedHeight(30)
+        # 只响应用户点选：activated 在代码设值时不会触发，避免自己触发自己
+        combo.activated.connect(
+            lambda _i: self._on_font_family_changed(combo.currentFamily()))
+        card.hBoxLayout.addWidget(combo)
         card.hBoxLayout.addSpacing(16)
-        self._font_preview = preview
+        self._font_combo = combo
         self._refresh_font_preview()
         return card
-
-    def _on_pick_font(self):
-        """打开仿 Word 的系统字体选择器，确认后应用并落盘。"""
-        dlg = FontPickerDialog(str(app_cfg.fontFamily.value or ''),
-                               parent=self.window())
-        if not dlg.exec():
-            dlg.deleteLater()
-            return
-        family = dlg.selected_family()
-        dlg.deleteLater()
-        self._on_font_family_changed(family)
 
     def _on_font_family_changed(self, family):
         """应用并持久化字体选择。
@@ -2300,17 +2288,11 @@ class SettingsWidget(QWidget):
                 duration=2000, position=InfoBarPosition.TOP, parent=self)
 
     def _refresh_font_preview(self):
-        """用当前字体自身的字形显示字体名（未设置则显示「系统默认」）。"""
-        preview = getattr(self, '_font_preview', None)
-        if preview is None:
+        """让下拉框回到当前配置的字体（未设置则显示「系统默认」）。"""
+        combo = getattr(self, '_font_combo', None)
+        if combo is None:
             return
-        configured = str(app_cfg.fontFamily.value or '')
-        resolved = resolve_app_font_family()
-        preview.setText(configured or "系统默认")
-        font = QFont(preview.font())
-        if resolved:
-            font.setFamilies([resolved])
-        preview.setFont(font)
+        combo.setCurrentFamily(str(app_cfg.fontFamily.value or ''))
 
     def _build_theme_color_card(self):
         """主题色卡片：跟随系统主题色 / 自定义主题色（默认蓝色）。
