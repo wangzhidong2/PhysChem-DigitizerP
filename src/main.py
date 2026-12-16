@@ -19,6 +19,7 @@ PhysChem-DigitizerP 主程序
 import sys
 import os
 import re
+import html
 import webbrowser
 from pathlib import Path
 
@@ -242,6 +243,99 @@ def make_module_icon(info) -> QIcon:
 
 
 # ============================================================
+# 主页模块搜索关键词别名（中文名之外的英文/型号/同义词）
+# ============================================================
+_MODULE_SEARCH_ALIASES = {
+    '力传感器': ('force', 'HX711', '质量', '重量', '称重'),
+    '温度传感器': ('temperature', 'DS18B20', '测温', '温度计', '1-Wire'),
+    '电压传感器': ('voltage', 'ADC', 'ADS1115', 'HX711', 'ESP32', '分压', '采集'),
+    '电学综合': ('electronics', '欧姆定律', '电阻', '电功率', '功率',
+                 'ohm', 'power', 'ACS712', 'ADS1115', 'HX711', '伏安'),
+    '电流传感器': ('current', 'ACS712', 'ADC', '电流采集'),
+    '超声波位移': ('displacement', 'ultrasonic', 'HC-SR04', '距离', '位移', '回波'),
+    '超声波速度': ('velocity', 'ultrasonic', 'HC-SR04', '速度', '回声定位'),
+    'pH传感器': ('ph', '酸碱度', '酸碱', 'acidity', '溶液'),
+}
+
+
+def _html_highlight(text, needle, color):
+    """把 text 中与 needle 匹配的片段包上主题色 span（其余部分做 HTML 转义）。"""
+    if not needle:
+        return html.escape(text)
+    low_text, low_needle = text.lower(), needle.lower()
+    out, start = [], 0
+    while True:
+        idx = low_text.find(low_needle, start)
+        if idx < 0:
+            out.append(html.escape(text[start:]))
+            break
+        out.append(html.escape(text[start:idx]))
+        out.append('<span style="color:%s;">%s</span>'
+                   % (color, html.escape(text[idx:idx + len(needle)])))
+        start = idx + len(low_needle)
+    return ''.join(out)
+
+
+def _match_snippet(text, needle, width=12):
+    """取匹配位置附近的一小段文字，用于磁贴上的「匹配：…」提示。"""
+    idx = text.lower().find(needle.lower())
+    if idx < 0:
+        return text[:width]
+    start = max(0, idx - 2)
+    snippet = text[start:start + width]
+    if start > 0:
+        snippet = '…' + snippet
+    if start + width < len(text):
+        snippet += '…'
+    return snippet
+
+
+class HomeSearchEdit(SearchLineEdit):
+    """主页模块搜索框：右侧显示 Ctrl+K 快捷键胶囊，聚焦或输入时隐藏。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setPlaceholderText("搜索模块")
+        self.kbd_hint = QLabel("Ctrl K", self)
+        self.kbd_hint.setObjectName("search_kbd_hint")
+        self.kbd_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.kbd_hint.setFixedHeight(22)
+        self.kbd_hint.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.hBoxLayout.insertWidget(
+            0, self.kbd_hint, 0,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.textChanged.connect(self._sync_kbd_hint)
+        self.apply_theme()
+        self._sync_kbd_hint()
+
+    def apply_theme(self):
+        """按当前主题刷新快捷键胶囊配色。"""
+        dark = isDarkTheme()
+        fg = "#c8c8c8" if dark else "#666666"
+        bg = "rgba(255, 255, 255, 0.08)" if dark else "#f6f6f6"
+        border = "rgba(255, 255, 255, 0.18)" if dark else "#dcdcdc"
+        self.kbd_hint.setStyleSheet(
+            "QLabel#search_kbd_hint { color: %s; background: %s;"
+            " border: 1px solid %s; border-radius: 6px; padding: 0px 6px;"
+            " font-size: 11px; }" % (fg, bg, border))
+
+    def _sync_kbd_hint(self, text=None):
+        if text is None:
+            text = self.text()
+        self.kbd_hint.setVisible(
+            not (text or '').strip() and not self.hasFocus())
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._sync_kbd_hint()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self._sync_kbd_hint()
+
+
+# ============================================================
 # 主页模块磁贴（文件夹卡片）
 # ============================================================
 class ModuleFolderTile(CardWidget):
@@ -302,13 +396,28 @@ class ModuleFolderTile(CardWidget):
         badge_lay.addWidget(self.icon_widget, 0, Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.icon_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 模块名（图标右侧，垂直居中）
+        # 模块名（图标右侧，垂直居中）；搜索时在其下方显示别名/说明匹配提示
         self.name_label = StrongBodyLabel(name, self)
         self.name_label.setObjectName("tile_name")
         self.name_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.name_label.setWordWrap(False)
-        lay.addWidget(self.name_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        self.match_label = CaptionLabel("", self)
+        self.match_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        _f = self.match_label.font()
+        _f.setPixelSize(11)
+        self.match_label.setFont(_f)
+        self.match_label.setVisible(False)
+        self._match_text = ''
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(1)
+        text_col.addStretch(1)
+        text_col.addWidget(self.name_label)
+        text_col.addWidget(self.match_label)
+        text_col.addStretch(1)
+        lay.addLayout(text_col, 1)
 
         # 说明不再占卡片版面，改为悬停时的 Fluent 提示
         self.setToolTip(self._desc)
@@ -334,12 +443,47 @@ class ModuleFolderTile(CardWidget):
             "  border-radius: 14px;"
             "}" % (top, bottom, border))
         self._badge_shadow.setColor(shadow)
+        # 搜索别名/说明匹配提示用主题强调色
+        self.match_label.setStyleSheet(
+            "color: %s;" % _theme_colors()['accent'])
+
+    def _apply_match_text(self):
+        """按磁贴实际可用宽度省略匹配提示，避免文字被卡片边缘裁切。"""
+        if not getattr(self, '_match_text', ''):
+            self.match_label.setVisible(False)
+            return
+        avail = max(40, self.width() - 10 - 12 - 56 - 12) if self.width() > 80 else 88
+        fm = QFontMetrics(self.match_label.font())
+        self.match_label.setText(
+            fm.elidedText(self._match_text, Qt.TextElideMode.ElideRight, avail))
+        self.match_label.setToolTip(self._match_text)
+        self.match_label.setVisible(True)
+
+    def set_search_match(self, needle, hint=''):
+        """按当前搜索词渲染磁贴：命中名称时高亮名称，否则显示匹配关键词。"""
+        if not needle:
+            self.name_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.name_label.setText(self._name)
+            self._match_text = ''
+            self._apply_match_text()
+            return
+        if needle.lower() in self._name.lower():
+            self.name_label.setTextFormat(Qt.TextFormat.RichText)
+            self.name_label.setText(
+                _html_highlight(self._name, needle, _theme_colors()['accent']))
+        else:
+            self.name_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.name_label.setText(self._name)
+        self._match_text = ('匹配：%s' % hint) if hint else ''
+        self._apply_match_text()
 
     def resizeEvent(self, event):
         """图钉固定贴在磁贴右上角（绝对定位，不参与布局）。"""
         super().resizeEvent(event)
         self.pin_btn.move(self.width() - self.pin_btn.width() - 6, 6)
         self.pin_btn.raise_()
+        if hasattr(self, 'match_label'):
+            self._apply_match_text()
 
     def enterEvent(self, event):
         """鼠标进入时显示置顶按钮（未置顶的磁贴平时不显示图钉）。"""
@@ -499,10 +643,22 @@ class HomePageWidget(QWidget):
 
         # ========== 搜索栏（Ctrl+K 聚焦，输入即过滤模块） ==========
         self.content_layout.addWidget(self._build_search_bar())
+        self._empty_state = QWidget(self.content)
+        empty_row = QHBoxLayout(self._empty_state)
+        empty_row.setContentsMargins(2, 0, 2, 0)
+        empty_row.setSpacing(10)
         self._empty_hint = CaptionLabel(
-            "没有找到匹配的模块，试试其他关键词", self.content)
-        self._empty_hint.setVisible(False)
-        self.content_layout.addWidget(self._empty_hint)
+            "没有找到匹配的模块，试试其他关键词", self._empty_state)
+        self._empty_hint.setTextFormat(Qt.TextFormat.PlainText)
+        empty_row.addWidget(self._empty_hint)
+        self._empty_clear_btn = PushButton("清除搜索", self._empty_state)
+        self._empty_clear_btn.setFixedHeight(28)
+        self._empty_clear_btn.setToolTip("清空搜索词并恢复全部模块")
+        self._empty_clear_btn.clicked.connect(self._clear_search)
+        empty_row.addWidget(self._empty_clear_btn)
+        empty_row.addStretch(1)
+        self._empty_state.setVisible(False)
+        self.content_layout.addWidget(self._empty_state)
 
         # ========== 传感器模块（图标磁贴网格，按物理/化学分组） ==========
         self._phys_title = self._build_section_header("物理实验模块")
@@ -553,8 +709,7 @@ class HomePageWidget(QWidget):
         row.setContentsMargins(2, 0, 2, 0)
         row.setSpacing(10)
 
-        self._search_edit = SearchLineEdit(bar)
-        self._search_edit.setPlaceholderText("搜索模块（Ctrl+K）")
+        self._search_edit = HomeSearchEdit(bar)
         self._search_edit.setFixedWidth(320)
         self._search_edit.textChanged.connect(self._apply_search_filter)
         self._search_edit.returnPressed.connect(self._open_first_match)
@@ -576,20 +731,40 @@ class HomePageWidget(QWidget):
         """清空搜索并取消焦点，恢复全部模块磁贴。"""
         self._search_edit.clear()
         self._search_edit.clearFocus()
+        self._search_edit._sync_kbd_hint()
 
     def _apply_search_filter(self, text=''):
-        """按关键词过滤磁贴：匹配模块名、说明与分组名，忽略大小写。"""
-        needle = (text or '').strip().lower()
+        """按关键词过滤磁贴：匹配模块名、说明、分组名与别名，忽略大小写。"""
+        raw = (text or '').strip()
+        needle = raw.lower()
         cats = {m[1]: m[2] for m in self._modules}
         counts = {'physics': 0, 'chemistry': 0}
         for name, tile in self._tiles.items():
             cat = cats.get(name, 'physics')
+            desc = getattr(tile, '_desc', '')
             cat_text = '物理实验' if cat == 'physics' else '化学实验'
-            hay = ('%s %s %s' % (name, getattr(tile, '_desc', ''), cat_text)).lower()
+            aliases = _MODULE_SEARCH_ALIASES.get(name, ())
+            hay = ' '.join((name, desc, cat_text) + tuple(aliases)).lower()
             match = (not needle) or (needle in hay)
             tile.setVisible(match)
-            if match:
-                counts[cat] = counts.get(cat, 0) + 1
+            if not match:
+                tile.set_search_match('', '')
+                continue
+            counts[cat] = counts.get(cat, 0) + 1
+            if not needle or needle in name.lower():
+                tile.set_search_match(raw, '')
+                continue
+            # 名称未命中：在别名/分组/说明里找一个匹配片段作为提示
+            hint = ''
+            for kw in aliases:
+                if needle in kw.lower():
+                    hint = kw
+                    break
+            if not hint and needle in cat_text.lower():
+                hint = cat_text
+            if not hint and needle in desc.lower():
+                hint = _match_snippet(desc, raw)
+            tile.set_search_match(raw, hint)
 
         for header, flow, cat in (
             (self._phys_title, self._phys_flow, 'physics'),
@@ -602,7 +777,11 @@ class HomePageWidget(QWidget):
         total = counts['physics'] + counts['chemistry']
         self._search_summary.setText(
             ("找到 %d 个模块" % total) if needle else ("共 %d 个模块" % total))
-        self._empty_hint.setVisible(bool(needle) and total == 0)
+        if needle and total == 0:
+            shown = raw if len(raw) <= 24 else raw[:24] + '…'
+            self._empty_hint.setText(
+                '没有找到匹配「%s」的模块，试试其它关键词' % shown)
+        self._empty_state.setVisible(bool(needle) and total == 0)
         self.content_layout.activate()
 
     def _open_first_match(self):
@@ -1300,6 +1479,14 @@ class HomePageWidget(QWidget):
                 log.warning("磁贴主题刷新失败 [%s]: %s", tile._name, e)
         if self._project_dialog is not None:
             self._project_dialog.apply_theme()
+        search_edit = getattr(self, '_search_edit', None)
+        if search_edit is not None:
+            try:
+                search_edit.apply_theme()
+            except Exception:
+                pass
+            # 重新渲染搜索高亮/匹配提示颜色，适配新主题
+            self._apply_search_filter(search_edit.text())
 
 
 # ============================================================
@@ -3494,7 +3681,9 @@ class MainWindow(FluentWindow):
             '超声波位移': '测量物体位移和运动轨迹',
             '超声波速度': '回声定位法测量物体速度',
             '力传感器': 'HX711 力/质量传感器测量',
+            '温度传感器': 'DS18B20 温度采集与换算',
             '电压传感器': 'ADC 电压采集与分压换算',
+            '电学综合': '电压/电流同步采集，计算电阻与电功率',
             'pH传感器': '测量溶液酸碱度',
             '电流传感器': 'ADC 原始数据采集',
         }
