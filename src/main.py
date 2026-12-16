@@ -362,18 +362,54 @@ def lan_ip():
         s.close()
 
 
+# 主页右栏「依赖状态」卡片要检查的 Python 依赖：
+# (显示名, import 模块名, 可接受的发行包名, 是否可选)
+_HOME_DEPENDENCIES = (
+    ("PySide6", "PySide6", ("PySide6", "PySide6-Essentials"), False),
+    ("numpy", "numpy", ("numpy",), False),
+    ("pyserial", "serial", ("pyserial",), True),
+    ("matplotlib", "matplotlib", ("matplotlib",), True),
+    ("pyqtgraph", "pyqtgraph", ("pyqtgraph",), True),
+    ("flask", "flask", ("flask",), True),
+    ("mcp", "mcp", ("mcp",), True),
+)
+
+
+def probe_dependency(module_name, dist_names):
+    """检查依赖是否可导入，并尽量取回版本号。
+
+    用 find_spec 而不真的 import：避免在主页构建时把 numpy / matplotlib
+    这类重库拉起来；版本优先取已安装发行包的 metadata。
+    """
+    from importlib import metadata, util
+    try:
+        if util.find_spec(module_name) is None:
+            return False, ""
+    except (ImportError, ValueError):
+        return False, ""
+    version = ""
+    for name in dist_names:
+        try:
+            version = metadata.version(name)
+            break
+        except Exception:
+            continue
+    return True, version
+
+
 # ============================================================
 # 主页
 # ============================================================
 class HomePageWidget(QWidget):
-    """主页面 —— 左侧主内容（头部 + 搜索 + 模块网格）+ 右侧数据接口栏。
+    """主页面 —— 左侧主内容（头部 + 搜索 + 模块网格）+ 右侧数据接口 / 依赖状态栏。
 
     左栏顶部一张卡片集中展示应用图标、名称、版本，以及「项目信息」
     「使用说明」两个入口：点击仍分别打开 `ProjectInfoDialog` 与可滚动的
     `ManualDialog`，功能与原来的整行入口卡完全一致，但不再各占一行。
 
-    右栏固定展示「数据接口」卡片（与滚动区分离，不随模块列表滚动）；
-    插件缺失时整栏隐藏，左侧自动铺满。
+    右栏固定展示「数据接口」与「依赖状态」两张卡片（与滚动区分离，不随
+    模块列表滚动）；数据接口插件缺失时只隐藏数据接口卡片，依赖状态卡片
+    仍在，方便直接看到缺了哪些依赖。
 
     模块区保留资源管理器磁贴风格：中性图标徽章 + 模块名 + 简短说明
     + 右上角图钉（置顶）。网格由 SafeAdaptiveFlowLayout 驱动，随窗口
@@ -399,7 +435,7 @@ class HomePageWidget(QWidget):
         self._hero = None
         self._version_pill = None
         self._count_pills = []
-        self._data_rail = None  # 右栏容器（数据接口卡片；插件缺失时整栏隐藏）
+        self._data_rail = None  # 右栏容器（数据接口 + 依赖状态两张卡片）
         self.data_state_changed.connect(self._refresh_data_card)
         self.init_ui()
 
@@ -485,8 +521,8 @@ class HomePageWidget(QWidget):
         rail_layout.setSpacing(12)
         self._data_card = self._build_data_card()
         rail_layout.addWidget(self._data_card)
+        rail_layout.addWidget(self._build_deps_card())
         rail_layout.addStretch(1)
-        self._data_rail.setVisible(False)
         body.addWidget(self._data_rail)
 
         main_layout.addLayout(body)
@@ -795,6 +831,54 @@ class HomePageWidget(QWidget):
         card._adjustViewSize()
         return card
 
+    def _build_deps_card(self):
+        """右栏「依赖状态」卡片：逐项显示关键 Python 依赖是否已安装及版本。"""
+        card = FluentCard("依赖状态", expanded=True, icon=FIF.LIBRARY)
+        installed = 0
+
+        for label, module, dist_names, optional in _HOME_DEPENDENCIES:
+            ok, ver = probe_dependency(module, dist_names)
+            if ok:
+                installed += 1
+
+            row = QWidget(card)
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(8)
+
+            dot = QLabel(row)
+            dot.setFixedSize(8, 8)
+            dot.setStyleSheet(
+                "background-color: %s; border-radius: 4px;"
+                % ("#2e7d32" if ok else "#d13438"))
+            h.addWidget(dot)
+
+            name = label + ("（可选）" if optional else "")
+            h.addWidget(BodyLabel(name, row))
+            h.addStretch(1)
+
+            if ok:
+                state_text = ("已安装 · %s" % ver) if ver else "已安装"
+            else:
+                state_text = "未安装"
+            state = CaptionLabel(state_text, row)
+            state.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            if not ok:
+                state.setStyleSheet("color: #d13438;")
+            h.addWidget(state)
+
+            card.add_widget(row)
+
+        summary = CaptionLabel(
+            "%d / %d 已安装" % (installed, len(_HOME_DEPENDENCIES)), card)
+        card.add_header_widget(summary)
+
+        card.body.setContentsMargins(20, 8, 20, 16)
+        card.body.setSpacing(8)
+        card._adjustViewSize()
+        return card
+
     def _make_addr_row(self, name, url, copy=False, regen=False):
         """卡片内容区的一行「名称 + 只读地址 + 复制(+重生)」。
 
@@ -833,11 +917,8 @@ class HomePageWidget(QWidget):
         plugin = getattr(self, '_data_plugin', None)
         if self._data_card is None:
             return
-        # 右栏容器与卡片一起显隐：插件缺失时整栏隐藏，左侧主内容自动铺满
-        show = plugin is not None
-        self._data_card.setVisible(show)
-        if self._data_rail is not None:
-            self._data_rail.setVisible(show)
+        # 只控制数据接口卡片显隐：右栏里还有「依赖状态」卡片，不能整栏隐藏
+        self._data_card.setVisible(plugin is not None)
         if plugin is None:
             return
         ok, hint = plugin.available()
