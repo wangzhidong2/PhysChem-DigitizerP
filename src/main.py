@@ -38,7 +38,7 @@ import _vendor_boot  # noqa: E402
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFrame, QTextBrowser,
-    QFileDialog,
+    QFileDialog, QGraphicsDropShadowEffect,
 )
 from PySide6.QtCore import Qt, Signal, QSize, QRect, QTimer, QUrl, QEvent, QObject
 from PySide6.QtGui import (QFont, QIcon, QPixmap, QPainter, QColor,
@@ -245,10 +245,13 @@ def make_module_icon(info) -> QIcon:
 # 主页模块磁贴（文件夹卡片）
 # ============================================================
 class ModuleFolderTile(CardWidget):
-    """主页模块磁贴：中性图标徽章 + 模块名 + 简短说明 + 右上角图钉。
+    """主页模块磁贴：WinUI 风格图标徽章 + 模块名 + 右上角图钉。
 
-    - 图标沿用侧边栏同款 SVG / 文字图标，放在中性灰圆角徽章里，
-      亮/暗主题切换时由 `apply_theme()` 重算底色
+    - 图标沿用侧边栏同款 SVG / 文字图标；徽章做成 WinUI 应用图标的样子：
+      圆角渐变底 + 1px 描边 + 很轻的投影，亮/暗主题切换时由 `apply_theme()`
+      重算样式
+    - 磁贴为横向条目：图标徽章在左、模块名在右（WinUI 卡片式布局）；简短说明
+      改为悬停时的 Fluent 提示（ToolTipFilter），不再占卡片版面
     - 点击磁贴任意位置 → 进入对应传感器模块（CardWidget.clicked）
     - 右上角 PillToolButton（FIF.PIN）为 toggle：选中态自动填充主题色，
       置顶的模块排在本组最前面；状态持久化到 app_config.json
@@ -260,18 +263,19 @@ class ModuleFolderTile(CardWidget):
                  icon_info: dict = None, desc: str = ''):
         super().__init__(parent)
         self.setBorderRadius(12)
-        self.setFixedHeight(142)
-        self.setMinimumWidth(168)
+        self.setFixedHeight(76)       # 图标在左、名称在右的横向条目高度
+        self.setMinimumWidth(184)
         self.setClickEnabled(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._name = name
         self._icon_text = icon_text or '?'
         self._icon_info = icon_info   # 模块 info：刷新时按主题重选深/浅 SVG
-        self._desc = desc or '传感器数据采集'   # 供主页搜索匹配
+        self._desc = desc or '传感器数据采集'   # 供主页搜索匹配 + 悬停提示
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(4)
+        # 横向布局：图标徽章在左，模块名在右
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 10, 12, 10)
+        lay.setSpacing(12)
 
         # 图钉：绝对定位在右上角，不占布局高度；未置顶时悬停才显示。
         # 用 raise_() 保证浮在图标徽章之上。
@@ -283,38 +287,53 @@ class ModuleFolderTile(CardWidget):
         self.pin_btn.setVisible(pinned)
         self.pin_btn.raise_()
 
-        # 图标徽章：中性圆角底 + 居中图标（SVG 优先，无 SVG 回退文字图标）
+        # 图标徽章：WinUI 风格渐变小圆角方块 + 薄投影；居中图标
         self.icon_badge = QWidget(self)
-        self.icon_badge.setFixedSize(54, 54)
+        self.icon_badge.setObjectName("tile_icon_badge")
+        self.icon_badge.setFixedSize(56, 56)
+        self._badge_shadow = QGraphicsDropShadowEffect(self.icon_badge)
+        self._badge_shadow.setBlurRadius(10)
+        self._badge_shadow.setOffset(0, 2)
+        self.icon_badge.setGraphicsEffect(self._badge_shadow)
         badge_lay = QHBoxLayout(self.icon_badge)
         badge_lay.setContentsMargins(0, 0, 0, 0)
         self.icon_widget = IconWidget(self._make_icon(), self.icon_badge)
-        self.icon_widget.setFixedSize(30, 30)
+        self.icon_widget.setFixedSize(28, 28)
         badge_lay.addWidget(self.icon_widget, 0, Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.icon_badge, 0, Qt.AlignmentFlag.AlignHCenter)
+        lay.addWidget(self.icon_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 模块名
+        # 模块名（图标右侧，垂直居中）
         self.name_label = StrongBodyLabel(name, self)
         self.name_label.setObjectName("tile_name")
-        self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.name_label.setWordWrap(True)
-        lay.addWidget(self.name_label)
+        self.name_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.name_label.setWordWrap(False)
+        lay.addWidget(self.name_label, 1, Qt.AlignmentFlag.AlignVCenter)
 
-        # 简短说明（最多两行，各磁贴等高）
-        self.desc_label = CaptionLabel(desc or '传感器数据采集', self)
-        self.desc_label.setObjectName("tile_desc")
-        self.desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.desc_label.setWordWrap(True)
-        self.desc_label.setFixedHeight(32)
-        lay.addWidget(self.desc_label)
+        # 说明不再占卡片版面，改为悬停时的 Fluent 提示
+        self.setToolTip(self._desc)
+        self.installEventFilter(ToolTipFilter(self))
 
         self.apply_theme()
 
     def apply_theme(self):
-        """按当前主题刷新图标徽章底色（中性灰，不引入分类色）。"""
-        color = "rgba(255, 255, 255, 26)" if isDarkTheme() else "rgba(0, 0, 0, 14)"
+        """按当前主题刷新图标徽章：WinUI 风格渐变底 + 细描边 + 薄阴影。"""
+        if isDarkTheme():
+            top, bottom = "rgba(255, 255, 255, 26)", "rgba(255, 255, 255, 8)"
+            border = "rgba(255, 255, 255, 20)"
+            shadow = QColor(0, 0, 0, 90)
+        else:
+            top, bottom = "#FFFFFF", "#E8EDF4"
+            border = "rgba(0, 0, 0, 18)"
+            shadow = QColor(0, 0, 0, 28)
         self.icon_badge.setStyleSheet(
-            "background: %s; border-radius: 14px;" % color)
+            "QWidget#tile_icon_badge {"
+            "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+            "    stop:0 %s, stop:1 %s);"
+            "  border: 1px solid %s;"
+            "  border-radius: 14px;"
+            "}" % (top, bottom, border))
+        self._badge_shadow.setColor(shadow)
 
     def resizeEvent(self, event):
         """图钉固定贴在磁贴右上角（绝对定位，不参与布局）。"""
@@ -493,12 +512,12 @@ class HomePageWidget(QWidget):
         self._phys_flow = SafeAdaptiveFlowLayout(isTight=True)
         self._phys_flow.setHorizontalSpacing(10)
         self._phys_flow.setVerticalSpacing(10)
-        self._phys_flow.setWidgetMinimumWidth(168)
+        self._phys_flow.setWidgetMinimumWidth(184)
 
         self._chem_flow = SafeAdaptiveFlowLayout(isTight=True)
         self._chem_flow.setHorizontalSpacing(10)
         self._chem_flow.setVerticalSpacing(10)
-        self._chem_flow.setWidgetMinimumWidth(168)
+        self._chem_flow.setWidgetMinimumWidth(184)
 
         self.content_layout.addWidget(self._phys_title)
         self.content_layout.addLayout(self._phys_flow)
