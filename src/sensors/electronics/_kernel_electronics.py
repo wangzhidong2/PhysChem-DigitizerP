@@ -236,6 +236,7 @@ class ElectronicsKernel(MultiChannelKernel):
                     name=item.get('name') or None,
                     color=item.get('color') or None,
                     mode=mode, port=item.get('port', ''),
+                    baudrate=item.get('baudrate'),
                     sample_interval_ms=item.get('sample_interval_ms'),
                     visible=item.get('visible', True),
                     **self.channel_restore_params(item)))

@@ -52,6 +52,23 @@ LOG_FILENAME = 'logs.json'
 CHANNEL_COLORS = ('#0078d4', '#e74c3c', '#2ecc71', '#f39c12',
                   '#9b59b6', '#00bcd5', '#e67e22', '#16a085')
 
+#: 串口波特率预设与合法范围（默认 115200，与各模块固件一致）
+BAUD_RATE_PRESETS = (9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
+DEFAULT_BAUDRATE = 115200
+BAUDRATE_MIN = 300
+BAUDRATE_MAX = 4000000
+
+
+def normalize_baudrate(value, default=DEFAULT_BAUDRATE):
+    """把波特率配置归一化为合法整数；非法/缺失时回退默认 115200。"""
+    try:
+        baud = int(value)
+    except (TypeError, ValueError):
+        return int(default)
+    if baud < BAUDRATE_MIN or baud > BAUDRATE_MAX:
+        return int(default)
+    return baud
+
 #: 有符号 ADC 满量程：±(2^N - 1)，例如 12 位 → ±4095
 ADC_BITS_OPTIONS = {8: 255, 10: 1023, 12: 4095, 14: 16383, 16: 65535,
                     18: 262143, 20: 1048575, 22: 4194303, 24: 16777215}
@@ -541,6 +558,7 @@ class ChannelSpec:
     color: str
     mode: str = 'serial'          # serial | simulator
     port: str = ''
+    baudrate: int = DEFAULT_BAUDRATE
     sample_interval_ms: int = 100
     visible: bool = True
     sensor_params: dict = field(default_factory=dict)
@@ -695,10 +713,10 @@ class _CallbackTransport:
 class SerialTransport(_CallbackTransport):
     """真实串口传输：普通后台线程，回调字符串行。"""
 
-    def __init__(self, port, baudrate=115200, on_line=None):
+    def __init__(self, port, baudrate=DEFAULT_BAUDRATE, on_line=None):
         super().__init__()
         self.port = port
-        self.baudrate = baudrate
+        self.baudrate = normalize_baudrate(baudrate)
         self.on_line = on_line
         self.serial = None
 
@@ -726,7 +744,7 @@ class SerialTransport(_CallbackTransport):
                 return
             self.serial.reset_input_buffer()
             opened = True
-            log.info("串口已打开: %s", self.port)
+            log.info("串口已打开: %s @ %s", self.port, self.baudrate)
             while self.running:
                 try:
                     if self.serial.in_waiting > 0:
@@ -1002,6 +1020,8 @@ class SensorKernel:
             'color': channel.color,
             'mode': channel.mode,
             'port': channel.port,
+            'baudrate': normalize_baudrate(
+                getattr(channel, 'baudrate', DEFAULT_BAUDRATE)),
             'sample_interval_ms': channel.sample_interval_ms,
             'visible': channel.visible,
             'connected': bool(getattr(channel, 'connected', False)),
@@ -1111,6 +1131,14 @@ class SensorKernel:
                 if getattr(ch, 'connected', False):
                     self.disconnect(cid)
             fields['mode'] = norm
+        if 'baudrate' in fields:
+            new_baud = normalize_baudrate(
+                fields['baudrate'], getattr(ch, 'baudrate', DEFAULT_BAUDRATE))
+            fields['baudrate'] = new_baud
+            # 改波特率后原串口仍按旧速率打开：先断开，由调用方决定是否重连
+            if (new_baud != getattr(ch, 'baudrate', DEFAULT_BAUDRATE)
+                    and getattr(ch, 'connected', False)):
+                self.disconnect(cid)
         for k, v in fields.items():
             if hasattr(ch, k):
                 setattr(ch, k, v)
@@ -1255,7 +1283,9 @@ class SensorKernel:
         port = (channel.port or '').strip()
         if not port or '未安装' in port or '无可用' in port:
             raise RuntimeError('请先选择串口')
-        return SerialTransport(port)
+        return SerialTransport(
+            port, baudrate=normalize_baudrate(
+                getattr(channel, 'baudrate', DEFAULT_BAUDRATE)))
 
     def connect(self, cid):
         ch = self.get_channel(cid)
@@ -1529,6 +1559,18 @@ class SensorKernel:
                     ch.mode = 'simulator'
                 if params.get('port'):
                     ch.port = str(params['port'])
+                if params.get('baudrate') not in (None, ''):
+                    try:
+                        baud = int(params['baudrate'])
+                    except (TypeError, ValueError):
+                        return {'ok': False, 'message': '波特率必须是整数'}
+                    if baud < BAUDRATE_MIN or baud > BAUDRATE_MAX:
+                        return {'ok': False,
+                                'message': f'波特率范围应为 {BAUDRATE_MIN}~{BAUDRATE_MAX}'}
+                    if baud != getattr(ch, 'baudrate', DEFAULT_BAUDRATE):
+                        ch.baudrate = baud
+                        if not params.get('connect') and getattr(ch, 'connected', False):
+                            self.disconnect(ch.id)
                 self.save_config()
                 self._publish(EVENT_CHANNELS_CHANGED, ch.id)
                 if params.get('connect'):
@@ -1557,6 +1599,7 @@ class SensorKernel:
                         mode=mode,
                         port=str(params.get('port') or ''),
                         name=params.get('name'),
+                        baudrate=params.get('baudrate'),
                         sample_interval_ms=params.get('sample_interval_ms'),
                         visible=bool(params.get('visible', True)),
                         **extra)
@@ -1709,13 +1752,14 @@ class ChannelBase:
     """
 
     def __init__(self, cid, name, color, mode='serial', port='',
-                 sample_interval_ms=100, visible=True):
+                 sample_interval_ms=100, visible=True, baudrate=DEFAULT_BAUDRATE):
         self.id = int(cid)
         self.name = name
         self.default_name = name
         self.color = color
         self.mode = mode or 'serial'
         self.port = port or ''
+        self.baudrate = normalize_baudrate(baudrate)
         self.thread = None
         self.connected = False
         self.sample_interval_ms = int(sample_interval_ms or 100)
@@ -1748,7 +1792,7 @@ class MultiChannelKernel(SensorKernel):
     #: 新建通道的默认配色（可在子类覆盖）
     CHANNEL_COLORS = CHANNEL_COLORS
     #: 每路公共持久化字段
-    CHANNEL_COMMON_FIELDS = ('name', 'mode', 'port', 'color',
+    CHANNEL_COMMON_FIELDS = ('name', 'mode', 'port', 'baudrate', 'color',
                              'sample_interval_ms', 'visible')
     #: 子类追加的每路持久化字段名
     CHANNEL_EXTRA_FIELDS = ()
@@ -1771,9 +1815,13 @@ class MultiChannelKernel(SensorKernel):
             colors = self.CHANNEL_COLORS
             color = next((c for c in colors if c not in used),
                          colors[(seq - 1) % len(colors)])
-        return self.create_channel(
+        ch = self.create_channel(
             cid, name or f'通道{seq}', color, mode, port,
             sample_interval_ms or self.sample_interval_ms, visible, params)
+        ch.baudrate = normalize_baudrate(
+            params.get('baudrate') if isinstance(params, dict) else None,
+            getattr(ch, 'baudrate', DEFAULT_BAUDRATE))
+        return ch
 
     # ---------------- 配置恢复 / 保存 ----------------
     def channel_restore_params(self, item):
@@ -1809,6 +1857,7 @@ class MultiChannelKernel(SensorKernel):
                     name=item.get('name') or None,
                     color=item.get('color') or None,
                     mode=mode, port=item.get('port', ''),
+                    baudrate=item.get('baudrate'),
                     sample_interval_ms=item.get('sample_interval_ms'),
                     visible=item.get('visible', True),
                     **self.channel_restore_params(item)))

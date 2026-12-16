@@ -62,6 +62,7 @@ from qfluentwidgets.components.dialog_box import ColorDialog
 from core import (
     SERIAL_AVAILABLE, get_logger, list_serial_ports, serial_unavailable_hint, clear_sensor_config,
     set_config_persistence, CHANNEL_COLORS, EVENT_PARAMS_CHANGED,
+    BAUD_RATE_PRESETS, DEFAULT_BAUDRATE, BAUDRATE_MIN, BAUDRATE_MAX, normalize_baudrate,
     setup_logging as _kernel_setup_logging,
     set_log_enabled as _kernel_set_log_enabled,
     set_log_level as _kernel_set_log_level,
@@ -5787,6 +5788,115 @@ class SampleRateComboBox(EditableComboBox):
             self.sampleIntervalChanged.emit(interval_ms)
 
 
+class BaudRateComboBox(EditableComboBox):
+    """串口波特率可编辑下拉框：预设常用值，也可直接输入自定义波特率。
+
+    - 下拉预置 9600 ~ 921600 常用波特率
+    - 支持手动输入（300 ~ 4000000 的整数），回车/失焦/选中后生效
+    - 非法输入自动回退到上一次有效值，且不会把非法文本写进下拉列表
+
+    信号：
+        baudRateChanged(int): 波特率改变时发射，参数为新波特率
+    """
+
+    BAUD_MIN = BAUDRATE_MIN
+    BAUD_MAX = BAUDRATE_MAX
+
+    baudRateChanged = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._baudrate = DEFAULT_BAUDRATE
+        self._block_signal = True
+        for baud in BAUD_RATE_PRESETS:
+            self.addItem(str(baud), userData=int(baud))
+        self.setPlaceholderText("波特率")
+        self.setMaxVisibleItems(12)
+        self.setFixedHeight(32)
+        self.setMinimumWidth(96)
+        self.setToolTip(
+            f"串口波特率：可下拉选择，也可直接输入后回车（{self.BAUD_MIN}~{self.BAUD_MAX}）")
+        self.currentIndexChanged.connect(self._on_index_changed)
+        self.editingFinished.connect(self._commit_text)
+        self._block_signal = False
+        self.setBaudRate(DEFAULT_BAUDRATE)
+
+    # ---------- 公共接口 ----------
+    def setBaudRate(self, baud):
+        """设置当前波特率（不会发射信号；非法值回退当前/默认值）。"""
+        baud = normalize_baudrate(baud, self._baudrate)
+        self._baudrate = baud
+        self._block_signal = True
+        try:
+            text = str(baud)
+            idx = self.findText(text)
+            self._currentIndex = idx if idx >= 0 else -1
+            if self.text() != text:
+                self.setText(text)
+            # 重置光标/横向滚动，避免自定义长数字只露出后半截
+            self.deselect()
+            self.setCursorPosition(0)
+        finally:
+            self._block_signal = False
+
+    def getBaudRate(self):
+        """返回当前波特率。"""
+        return self._baudrate
+
+    # ---------- 内部 ----------
+    @classmethod
+    def _parse_baud(cls, text):
+        s = (text or '').strip().replace(',', '').replace('_', '')
+        if not s:
+            return None
+        try:
+            baud = int(s)
+        except ValueError:
+            return None
+        if baud < cls.BAUD_MIN or baud > cls.BAUD_MAX:
+            return None
+        return baud
+
+    def _on_index_changed(self, index):
+        if self._block_signal:
+            return
+        baud = self._parse_baud(self.itemText(index))
+        if baud is None or baud == self._baudrate:
+            return
+        self._baudrate = baud
+        self.baudRateChanged.emit(baud)
+
+    def _commit_text(self):
+        if self._block_signal:
+            return
+        baud = self._parse_baud(self.text())
+        if baud is None:
+            self._restore_text()
+            return
+        if baud != self._baudrate:
+            self._baudrate = baud
+            self.setText(str(baud))
+            self.baudRateChanged.emit(baud)
+        self.deselect()
+        self.setCursorPosition(0)
+
+    def _restore_text(self):
+        self._block_signal = True
+        try:
+            text = str(self._baudrate)
+            idx = self.findText(text)
+            self._currentIndex = idx if idx >= 0 else -1
+            self.setText(text)
+            self.deselect()
+            self.setCursorPosition(0)
+        finally:
+            self._block_signal = False
+
+    def _onReturnPressed(self):
+        # 覆盖父类：只提交合法波特率，不把任意输入追加进预设列表
+        self._commit_text()
+
+
 def sync_kernel_channel_row(refs, channel):
     """把内核通道状态同步回一行连接控件。
 
@@ -5820,6 +5930,16 @@ def sync_kernel_channel_row(refs, channel):
             port_combo.blockSignals(True)
             port_combo.setCurrentIndex(idx)
             port_combo.blockSignals(False)
+
+    baud_combo = refs.get('baud_combo')
+    if baud_combo is not None:
+        baud = normalize_baudrate(getattr(channel, 'baudrate', DEFAULT_BAUDRATE))
+        if baud_combo.getBaudRate() != baud:
+            baud_combo.blockSignals(True)
+            try:
+                baud_combo.setBaudRate(baud)
+            finally:
+                baud_combo.blockSignals(False)
 
     btn = refs.get('connect_btn')
     if btn is not None:
@@ -6481,6 +6601,13 @@ class ChannelPanelMixin:
             lambda t, c=ch: self._on_channel_port_changed(c, t))
         port_label = BodyLabel("串口")
 
+        baud_label = BodyLabel("波特率")
+        baud_combo = BaudRateComboBox()
+        baud_combo.setBaudRate(getattr(ch, 'baudrate', DEFAULT_BAUDRATE))
+        baud_combo.setMaximumWidth(110)
+        baud_combo.baudRateChanged.connect(
+            lambda b, c=ch: self._on_channel_baudrate_changed(c, b))
+
         refresh_btn = PushButton("刷新")
         refresh_btn.setFixedHeight(30)
         refresh_btn.setToolTip("重新枚举本路的串口列表")
@@ -6501,12 +6628,13 @@ class ChannelPanelMixin:
 
         w1 = QWidget()
         if compact:
-            # 窄栏两行：
+            # 窄栏三行：
             #   行1 连接方式 / 串口（串口下拉吃掉剩余宽度）
-            #   行2 采样频率 / 刷新 / 连接
-            # 「刷新」原来在行1：加上它行1 最小宽约 418px，而 450px 左栏里
-            # 子卡内容区只有约 368px，会把刷新/连接按钮右缘切掉。
+            #   行2 波特率 / 采样频率
+            #   行3 刷新 / 连接
+            # 450px 左栏里子卡内容区只有约 368px，一行塞不下全部控件。
             mode_combo.setFixedWidth(100)
+            baud_combo.setFixedWidth(120)
             col = QVBoxLayout(w1)
             col.setContentsMargins(0, 0, 0, 0)
             col.setSpacing(8)
@@ -6520,13 +6648,19 @@ class ChannelPanelMixin:
             row1.addStretch(1)
             row2 = QHBoxLayout()
             row2.setSpacing(8)
+            row2.addWidget(baud_label)
+            row2.addWidget(baud_combo)
             row2.addWidget(rate_label)
             row2.addWidget(sample_rate_combo)
-            row2.addWidget(refresh_btn)
-            row2.addWidget(connect_btn)
             row2.addStretch(1)
+            row3 = QHBoxLayout()
+            row3.setSpacing(8)
+            row3.addWidget(refresh_btn)
+            row3.addWidget(connect_btn)
+            row3.addStretch(1)
             col.addLayout(row1)
             col.addLayout(row2)
+            col.addLayout(row3)
         else:
             row1 = QHBoxLayout()
             row1.setSpacing(8)
@@ -6534,6 +6668,8 @@ class ChannelPanelMixin:
             row1.addWidget(mode_combo)
             row1.addWidget(port_label)
             row1.addWidget(port_combo)
+            row1.addWidget(baud_label)
+            row1.addWidget(baud_combo)
             row1.addWidget(refresh_btn)
             row1.addWidget(rate_label)
             row1.addWidget(sample_rate_combo)
@@ -6550,6 +6686,7 @@ class ChannelPanelMixin:
             'card': card, 'name_edit': name_edit, 'color_combo': color_combo,
             'delete_btn': delete_btn, 'mode_combo': mode_combo,
             'port_combo': port_combo, 'port_label': port_label,
+            'baud_combo': baud_combo, 'baud_label': baud_label,
             'refresh_btn': refresh_btn,
             'connect_btn': connect_btn, 'sample_rate_combo': sample_rate_combo,
         }
@@ -6681,6 +6818,26 @@ class ChannelPanelMixin:
         if refs:
             self._fill_channel_ports(ch, refs['port_combo'])
 
+    def _on_channel_baudrate_changed(self, ch, baud):
+        """用户改波特率：写回内核保存；若原本已连接则按新波特率重连。"""
+        baud = normalize_baudrate(baud, getattr(ch, 'baudrate', DEFAULT_BAUDRATE))
+        if baud == getattr(ch, 'baudrate', DEFAULT_BAUDRATE):
+            return
+        was_connected = bool(getattr(ch, 'connected', False))
+        self.kernel.update_channel(ch.id, baudrate=baud)
+        if was_connected:
+            res = self.kernel.connect(ch.id)
+            refs = self._rows.get(ch.id)
+            ok = bool(res.get('ok'))
+            if refs:
+                refs['connect_btn'].setText("断开" if ok else "连接")
+            self._set_collect_enabled(self.kernel.connected_any())
+            self._on_channel_connection_changed(ch, ok)
+            if not ok:
+                log.warning("%s 修改波特率后重连失败: %s", ch.name,
+                            res.get('message', ''))
+        self.kernel.notify_change(ch.id)
+
     def _on_channel_mode_changed(self, ch, index):
         new_mode = 'simulator' if index == 1 else 'serial'
         if new_mode == getattr(ch, 'mode', ''):
@@ -6710,6 +6867,8 @@ class ChannelPanelMixin:
             is_sim = ch.mode == 'simulator'
             refs['port_label'].setVisible(not is_sim)
             refs['port_combo'].setVisible(not is_sim)
+            refs['baud_label'].setVisible(not is_sim)
+            refs['baud_combo'].setVisible(not is_sim)
             refs['refresh_btn'].setVisible(not is_sim)
             try:
                 refs['card']._adjustViewSize()
