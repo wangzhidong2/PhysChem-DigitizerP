@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
     QPushButton, QFrame, QTextBrowser,
     QFileDialog, QGraphicsDropShadowEffect,
 )
-from PySide6.QtCore import Qt, Signal, QSize, QRect, QTimer, QUrl, QEvent, QObject
+from PySide6.QtCore import Qt, Signal, QSize, QRect, QTimer, QUrl, QEvent, QObject, QProcess
 from PySide6.QtGui import (QFont, QIcon, QPixmap, QPainter, QColor,
                            QFontMetrics, QGuiApplication, QDesktopServices,
                            QShortcut, QKeySequence)
@@ -525,17 +525,49 @@ def lan_ip():
         s.close()
 
 
-# 主页右栏「依赖状态」卡片要检查的 Python 依赖：
-# (显示名, import 模块名, 可接受的发行包名, 是否可选)
+# 主页右栏「依赖状态」卡片要检查的 Python 依赖与版本下限（与 pyproject.toml 一致）
 _HOME_DEPENDENCIES = (
-    ("PySide6", "PySide6", ("PySide6", "PySide6-Essentials"), False),
-    ("numpy", "numpy", ("numpy",), False),
-    ("pyserial", "serial", ("pyserial",), True),
-    ("matplotlib", "matplotlib", ("matplotlib",), True),
-    ("pyqtgraph", "pyqtgraph", ("pyqtgraph",), True),
-    ("flask", "flask", ("flask",), True),
-    ("mcp", "mcp", ("mcp",), True),
+    {'label': 'PySide6', 'module': 'PySide6',
+     'dists': ('PySide6', 'PySide6-Essentials'), 'min': '6.8.0',
+     'optional': False, 'spec': 'PySide6>=6.8.0'},
+    {'label': 'numpy', 'module': 'numpy', 'dists': ('numpy',), 'min': '1.26.0',
+     'optional': False, 'spec': 'numpy>=1.26.0'},
+    {'label': 'pyserial', 'module': 'serial', 'dists': ('pyserial',), 'min': '3.5',
+     'optional': True, 'spec': 'pyserial>=3.5'},
+    {'label': 'matplotlib', 'module': 'matplotlib', 'dists': ('matplotlib',),
+     'min': '3.8.0', 'optional': True, 'spec': 'matplotlib>=3.8.0'},
+    {'label': 'pyqtgraph', 'module': 'pyqtgraph', 'dists': ('pyqtgraph',),
+     'min': '0.13.7', 'optional': True, 'spec': 'pyqtgraph>=0.13.7'},
+    {'label': 'flask', 'module': 'flask', 'dists': ('flask',), 'min': '3.1.0',
+     'optional': True, 'spec': 'flask>=3.1.0'},
+    {'label': 'mcp', 'module': 'mcp', 'dists': ('mcp',), 'min': '2.3',
+     'optional': True, 'spec': 'mcp>=2.3'},
 )
+
+
+def _version_key(version):
+    """把版本号转成可比较的整数元组（取前导数字段，兼容预发布后缀）。"""
+    m = re.match(r'\s*(\d+(?:\.\d+)*)', str(version or ''))
+    if not m:
+        return ()
+    return tuple(int(p) for p in m.group(1).split('.'))
+
+
+def _version_less(current, minimum):
+    """current 是否低于 minimum；任一版本无法解析时不判过低。"""
+    cur, base = _version_key(current), _version_key(minimum)
+    if not cur or not base:
+        return False
+    n = max(len(cur), len(base))
+    return (cur + (0,) * (n - len(cur))) < (base + (0,) * (n - len(base)))
+
+
+def _pip_install_command(spec):
+    """返回可复制的 pip 安装命令（使用当前解释器，避免装到其它 Python）。"""
+    exe = sys.executable or 'python'
+    if any(ch.isspace() for ch in exe):
+        exe = '"%s"' % exe
+    return '%s -m pip install "%s"' % (exe, spec)
 
 
 def probe_dependency(module_name, dist_names):
@@ -544,8 +576,9 @@ def probe_dependency(module_name, dist_names):
     用 find_spec 而不真的 import：避免在主页构建时把 numpy / matplotlib
     这类重库拉起来；版本优先取已安装发行包的 metadata。
     """
-    from importlib import metadata, util
+    from importlib import invalidate_caches, metadata, util
     try:
+        invalidate_caches()   # 刚通过 pip 安装的包需要清理导入缓存才能被发现
         if util.find_spec(module_name) is None:
             return False, ""
     except (ImportError, ValueError):
@@ -558,6 +591,164 @@ def probe_dependency(module_name, dist_names):
         except Exception:
             continue
     return True, version
+
+
+class DependencyRow(QWidget):
+    """依赖状态卡片的一行：状态/版本 + 复制命令 + 点击直接 pip install。"""
+
+    installRequested = Signal(str)
+    copyRequested = Signal(str)
+
+    def __init__(self, info, found, version, parent=None):
+        super().__init__(parent)
+        self.info = info
+        self.key = info['label']
+        self._found = bool(found)
+        self._version = version or ''
+        self._installing = False
+        self._state = 'missing'
+        self._actionable = False
+        self.setObjectName("dep_row")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 1, 0, 1)
+        lay.setSpacing(5)
+
+        self.dot = QLabel(self)
+        self.dot.setFixedSize(8, 8)
+        self.dot.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.dot)
+
+        self.name_label = BodyLabel(info['label'], self)
+        self.name_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.name_label)
+
+        self.optional_pill = None
+        if info.get('optional'):
+            self.optional_pill = CaptionLabel("可选", self)
+            self.optional_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.optional_pill.setFixedHeight(18)
+            self.optional_pill.setToolTip("可选依赖：缺失不影响基础采集，仅对应功能不可用")
+            lay.addWidget(self.optional_pill)
+
+        lay.addStretch(1)
+
+        self.status_label = CaptionLabel("", self)
+        self.status_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.status_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.status_label)
+
+        cmd = _pip_install_command(info['spec'])
+        self.copy_btn = TransparentToolButton(FIF.COPY, self)
+        self.copy_btn.setFixedSize(22, 22)
+        self.copy_btn.setIconSize(QSize(13, 13))
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_btn.setToolTip("复制安装命令：\n%s" % cmd)
+        self.copy_btn.clicked.connect(lambda _=False: self.copyRequested.emit(cmd))
+        lay.addWidget(self.copy_btn)
+
+        self.install_btn = PushButton("安装", self)
+        self.install_btn.setFixedHeight(24)
+        self.install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.install_btn.clicked.connect(lambda _=False: self._request_install())
+        lay.addWidget(self.install_btn)
+
+        self.set_state(found, version)
+
+    def _compute_state(self):
+        if (self._found and self._version and self.info.get('min')
+                and _version_less(self._version, self.info['min'])):
+            return 'outdated'
+        return 'ok' if self._found else 'missing'
+
+    def set_state(self, found, version, installing=False):
+        """更新这一行的安装状态并刷新文字/按钮/颜色。"""
+        self._found = bool(found)
+        self._version = version or ''
+        self._installing = bool(installing)
+        self._state = 'installing' if self._installing else self._compute_state()
+        self._actionable = self._state in ('missing', 'outdated')
+        self._apply_state()
+
+    def _request_install(self):
+        if self._actionable and not self._installing:
+            self.installRequested.emit(self.key)
+
+    def mouseReleaseEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self._actionable and not self._installing):
+            self.installRequested.emit(self.key)
+        super().mouseReleaseEvent(event)
+
+    def _apply_state(self):
+        dark = isDarkTheme()
+        c = _theme_colors()
+        ok_c = '#6ccf7a' if dark else '#2e7d32'
+        warn_c = '#e0a23c' if dark else '#b26a00'
+        err_c = '#ff6b6b' if dark else '#d13438'
+
+        info = self.info
+        min_v = info.get('min', '')
+        req = ('要求 ≥ %s' % min_v) if min_v else ''
+        cmd = _pip_install_command(info['spec'])
+
+        if self._installing:
+            dot_c, status_c = c['accent'], c['accent']
+            text = '安装中…'
+            tip = '正在执行：%s' % cmd
+        elif self._found and self._state == 'outdated':
+            dot_c = status_c = warn_c
+            text = '版本过低 · %s' % (self._version or '?')
+            tip = '当前 %s，%s；点击直接更新' % (self._version or '未知', req)
+        elif self._found:
+            dot_c = status_c = ok_c
+            text = ('版本正常 · %s' % self._version) if self._version else '已安装'
+            tip = ('版本满足要求（%s）' % req) if req else '已安装'
+        else:
+            dot_c = status_c = warn_c if info.get('optional') else err_c
+            text = '未安装'
+            tip = (('%s；' % req) if req else '') + '点击直接安装'
+
+        self.dot.setStyleSheet(
+            "background-color: %s; border-radius: 4px;" % dot_c)
+        self.status_label.setText(text)
+        self.status_label.setStyleSheet("color: %s;" % status_c)
+        self.status_label.setToolTip(tip)
+        self.name_label.setToolTip(tip)
+        self.setToolTip(tip)
+
+        self.install_btn.setVisible(self._state != 'ok')
+        self.install_btn.setEnabled(self._actionable)
+        self.install_btn.setText(
+            '安装中' if self._installing
+            else ('更新' if self._state == 'outdated' else '安装'))
+        self.install_btn.setToolTip(
+            '正在安装…' if self._installing else '直接运行：\n%s' % cmd)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self._actionable
+                       else Qt.CursorShape.ArrowCursor)
+
+        if self.optional_pill is not None:
+            if dark:
+                pill_css = ("color:#c8c8c8; background:rgba(255,255,255,0.08);"
+                            " border:1px solid rgba(255,255,255,0.14);")
+            else:
+                pill_css = ("color:#666666; background:rgba(0,0,0,0.045);"
+                            " border:1px solid rgba(0,0,0,0.08);")
+            self.optional_pill.setStyleSheet(
+                "padding: 0px 6px; border-radius: 8px; font-size: 11px; " + pill_css)
+
+        hover = ''
+        if self._actionable:
+            hover = ("QWidget#dep_row:hover { background: %s; }"
+                     % ("rgba(255,255,255,0.07)" if dark else "rgba(0,0,0,0.04)"))
+        self.setStyleSheet(
+            "QWidget#dep_row { background: transparent; border-radius: 6px; } " + hover)
+
+    def apply_theme(self):
+        self._apply_state()
 
 
 # ============================================================
@@ -599,6 +790,14 @@ class HomePageWidget(QWidget):
         self._version_pill = None
         self._count_pills = []
         self._data_rail = None  # 右栏容器（数据接口 + 依赖状态两张卡片）
+        self._deps_card = None
+        self._dep_rows = []      # DependencyRow 列表
+        self._dep_summary = None
+        self._dep_refresh_btn = None
+        self._dep_install_proc = None   # 正在运行的 pip QProcess（同时只允许一个）
+        self._dep_install_key = None
+        self._dep_install_label = ''
+        self._dep_install_log = []
         self.data_state_changed.connect(self._refresh_data_card)
         self.init_ui()
 
@@ -1030,52 +1229,182 @@ class HomePageWidget(QWidget):
         return card
 
     def _build_deps_card(self):
-        """右栏「依赖状态」卡片：逐项显示关键 Python 依赖是否已安装及版本。"""
+        """右栏「依赖状态」卡片：显示版本是否符合要求，支持复制命令与一键安装。"""
         card = FluentCard("依赖状态", expanded=True, icon=FIF.LIBRARY)
-        installed = 0
+        self._deps_card = card
+        self._dep_rows = []
 
-        for label, module, dist_names, optional in _HOME_DEPENDENCIES:
-            ok, ver = probe_dependency(module, dist_names)
-            if ok:
-                installed += 1
-
-            row = QWidget(card)
-            h = QHBoxLayout(row)
-            h.setContentsMargins(0, 0, 0, 0)
-            h.setSpacing(8)
-
-            dot = QLabel(row)
-            dot.setFixedSize(8, 8)
-            dot.setStyleSheet(
-                "background-color: %s; border-radius: 4px;"
-                % ("#2e7d32" if ok else "#d13438"))
-            h.addWidget(dot)
-
-            name = label + ("（可选）" if optional else "")
-            h.addWidget(BodyLabel(name, row))
-            h.addStretch(1)
-
-            if ok:
-                state_text = ("已安装 · %s" % ver) if ver else "已安装"
-            else:
-                state_text = "未安装"
-            state = CaptionLabel(state_text, row)
-            state.setAlignment(
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            if not ok:
-                state.setStyleSheet("color: #d13438;")
-            h.addWidget(state)
-
+        for info in _HOME_DEPENDENCIES:
+            found, ver = probe_dependency(info['module'], info['dists'])
+            row = DependencyRow(info, found, ver, card)
+            row.installRequested.connect(self._install_dependency)
+            row.copyRequested.connect(self._copy_to_clipboard)
+            self._dep_rows.append(row)
             card.add_widget(row)
 
-        summary = CaptionLabel(
-            "%d / %d 已安装" % (installed, len(_HOME_DEPENDENCIES)), card)
+        summary = CaptionLabel("", card)
+        summary.setToolTip("已安装且版本满足要求的依赖数量")
         card.add_header_widget(summary)
+        self._dep_summary = summary
+        self._dep_refresh_btn = TransparentToolButton(FIF.SYNC, card)
+        self._dep_refresh_btn.setFixedSize(28, 28)
+        self._dep_refresh_btn.setIconSize(QSize(15, 15))
+        self._dep_refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._dep_refresh_btn.setToolTip("重新检测依赖（安装完成后可手动刷新）")
+        self._dep_refresh_btn.clicked.connect(self._refresh_deps_card)
+        card.add_header_widget(self._dep_refresh_btn)
 
-        card.body.setContentsMargins(20, 8, 20, 16)
-        card.body.setSpacing(8)
+        card.body.setContentsMargins(20, 4, 20, 12)
+        card.body.setSpacing(4)
         card._adjustViewSize()
+        self._update_deps_summary()
         return card
+
+    def _update_deps_summary(self):
+        """更新标题栏「已满足 / 总数」胶囊。"""
+        if self._dep_summary is None:
+            return
+        ok_count = sum(
+            1 for row in self._dep_rows if getattr(row, '_state', '') == 'ok')
+        self._dep_summary.setText(
+            "%d / %d 已满足" % (ok_count, len(self._dep_rows)))
+
+    def _refresh_deps_card(self, *_):
+        """重新探测全部依赖并刷新状态（手动刷新/安装结束后调用）。"""
+        for row in self._dep_rows:
+            info = row.info
+            found, ver = probe_dependency(info['module'], info['dists'])
+            installing = (self._dep_install_proc is not None
+                          and row.key == self._dep_install_key)
+            row.set_state(found, ver, installing=installing)
+        self._update_deps_summary()
+        if self._dep_refresh_btn is not None:
+            self._dep_refresh_btn.setEnabled(self._dep_install_proc is None)
+        if self._deps_card is not None:
+            try:
+                self._deps_card._adjustViewSize()
+            except Exception:
+                pass
+        return True
+
+    def _install_dependency(self, key):
+        """点击依赖行/安装按钮：直接异步执行当前解释器的 pip install。"""
+        row = next((r for r in self._dep_rows if r.key == key), None)
+        if row is None:
+            return
+        if self._dep_install_proc is not None:
+            InfoBar.info(
+                title="安装进行中", content="请等待当前依赖安装完成",
+                duration=2500, position=InfoBarPosition.TOP,
+                parent=self.window())
+            return
+        if getattr(sys, 'frozen', False):
+            InfoBar.warning(
+                title="无法在打包版内安装",
+                content="请点击复制按钮，在终端执行安装命令",
+                duration=4500, position=InfoBarPosition.TOP,
+                parent=self.window())
+            return
+
+        spec = row.info['spec']
+        cmd = _pip_install_command(spec)
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.readyReadStandardOutput.connect(self._read_dep_install_output)
+        proc.finished.connect(self._on_dep_install_finished)
+        proc.errorOccurred.connect(self._on_dep_install_error)
+
+        self._dep_install_proc = proc
+        self._dep_install_key = key
+        self._dep_install_label = row.info['label']
+        self._dep_install_log = []
+
+        row.set_state(row._found, row._version, installing=True)
+        self._update_deps_summary()
+        if self._dep_refresh_btn is not None:
+            self._dep_refresh_btn.setEnabled(False)
+        InfoBar.info(
+            title="正在安装 %s" % row.info['label'], content=spec,
+            duration=2500, position=InfoBarPosition.TOP,
+            parent=self.window())
+        log.info("开始安装依赖: %s（%s）", row.info['label'], cmd)
+        proc.start(sys.executable, ['-m', 'pip', 'install', spec])
+
+    def _read_dep_install_output(self):
+        """收集 pip 输出（合并 stderr），用于失败时展示原因。"""
+        proc = self._dep_install_proc
+        if proc is None:
+            return
+        try:
+            data = bytes(proc.readAllStandardOutput())
+        except Exception:
+            return
+        if data:
+            self._dep_install_log.append(data.decode('utf-8', 'replace'))
+
+    def _on_dep_install_error(self, *args):
+        """QProcess 启动失败（如找不到 pip/解释器）时恢复界面。"""
+        if self._dep_install_proc is None:
+            return
+        err = args[0] if args else None
+        if err != QProcess.ProcessError.FailedToStart:
+            return
+        label = self._dep_install_label or self._dep_install_key or '依赖'
+        proc = self._dep_install_proc
+        self._dep_install_proc = None
+        self._dep_install_key = None
+        self._dep_install_log = []
+        proc.deleteLater()
+        log.warning("依赖安装无法启动 pip: %s", label)
+        InfoBar.error(
+            title="安装失败", content="%s：无法启动 pip" % label,
+            duration=5000, position=InfoBarPosition.TOP,
+            parent=self.window())
+        self._refresh_deps_card()
+
+    def _on_dep_install_finished(self, *args):
+        """pip 执行结束：按退出码提示结果并重新检测依赖状态。"""
+        if self._dep_install_proc is None:
+            return
+        self._read_dep_install_output()
+        proc = self._dep_install_proc
+        exit_code = args[0] if args else -1
+        status = args[1] if len(args) > 1 else QProcess.ExitStatus.NormalExit
+        output = ''.join(self._dep_install_log)
+        label = self._dep_install_label or self._dep_install_key or '依赖'
+        installed_key = self._dep_install_key
+        ok = (exit_code == 0
+              and status == QProcess.ExitStatus.NormalExit)
+        proc.deleteLater()
+        self._dep_install_proc = None
+        self._dep_install_key = None
+        self._dep_install_log = []
+        if ok:
+            log.info("依赖安装成功: %s\n%s", label, output[-2000:])
+            # mcp 只由独立进程（flaskserver/mcp_server.py）使用，安装后启动即可用；
+            # 其余依赖已在本进程导入/探测过，需要重启才能重新加载。
+            if installed_key == 'mcp':
+                done_msg = "mcp 已安装，可直接启动 MCP 服务（无需重启程序）"
+            else:
+                done_msg = "%s 已安装，重启程序后生效" % label
+            InfoBar.success(
+                title="安装完成",
+                content=done_msg,
+                duration=4000, position=InfoBarPosition.TOP,
+                parent=self.window())
+        else:
+            tail = [ln.strip() for ln in output.splitlines() if ln.strip()]
+            detail = tail[-1] if tail else ('pip 退出码 %s' % exit_code)
+            if len(detail) > 160:
+                detail = detail[:160] + '…'
+            log.warning("依赖安装失败: %s (exit=%s)\n%s",
+                        label, exit_code, output[-4000:])
+            InfoBar.error(
+                title="安装失败",
+                content="%s 安装失败：%s" % (label, detail),
+                duration=7000, position=InfoBarPosition.TOP,
+                parent=self.window())
+        self._refresh_deps_card()
 
     def _make_addr_row(self, name, url, copy=False, regen=False):
         """卡片内容区的一行「名称 + 只读地址 + 复制(+重生)」。
@@ -1477,6 +1806,11 @@ class HomePageWidget(QWidget):
                 tile.apply_theme()
             except Exception as e:
                 log.warning("磁贴主题刷新失败 [%s]: %s", tile._name, e)
+        for row in getattr(self, '_dep_rows', []):
+            try:
+                row.apply_theme()
+            except Exception as e:
+                log.warning("依赖状态主题刷新失败 [%s]: %s", row.key, e)
         if self._project_dialog is not None:
             self._project_dialog.apply_theme()
         search_edit = getattr(self, '_search_edit', None)
