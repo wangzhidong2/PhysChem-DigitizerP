@@ -42,8 +42,9 @@ from PySide6.QtWidgets import (
     QPushButton, QFrame, QTextBrowser,
     QFileDialog, QGraphicsDropShadowEffect,
 )
-from PySide6.QtCore import Qt, Signal, QSize, QRect, QTimer, QUrl, QEvent, QObject, QProcess
-from PySide6.QtGui import (QFont, QIcon, QPixmap, QPainter, QColor,
+from PySide6.QtCore import (Qt, Signal, QSize, QRect, QRectF, QTimer, QUrl,
+                            QEvent, QObject, QProcess)
+from PySide6.QtGui import (QFont, QIcon, QPixmap, QPainter, QColor, QPen,
                            QFontMetrics, QGuiApplication, QDesktopServices,
                            QShortcut, QKeySequence)
 
@@ -63,7 +64,7 @@ with _contextlib.redirect_stdout(_io.StringIO()):
         qconfig, LineEdit, SearchLineEdit,
         CardWidget, IconWidget, PillToolButton, CheckBox,
         ToolTipFilter, TransparentToolButton, TransparentPushButton,
-        SmoothScrollArea,
+        SmoothScrollArea, RoundMenu, Action,
     )
 
 
@@ -384,6 +385,15 @@ class ModuleFolderTile(CardWidget):
         self.pin_btn.setVisible(pinned)
         self.pin_btn.raise_()
 
+        # 键盘可达性：磁贴可 Tab 聚焦、方向键在磁贴间移动、Enter/Space 打开，
+        # 右键（或菜单键）弹出「打开模块 / 置顶」菜单
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_context_menu)
+        self._nav_handler = None
+        self._runtime_state = ''
+        self._state_tip = ''
+
         # 图标徽章：WinUI 风格渐变小圆角方块 + 薄投影；居中图标
         self.icon_badge = QWidget(self)
         self.icon_badge.setObjectName("tile_icon_badge")
@@ -398,6 +408,15 @@ class ModuleFolderTile(CardWidget):
         self.icon_widget.setFixedSize(28, 28)
         badge_lay.addWidget(self.icon_widget, 0, Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.icon_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # 运行状态小圆点：贴在图标徽章右下角（已连接=绿点，采集中=橙点）
+        self.state_dot = QLabel(self.icon_badge)
+        self.state_dot.setFixedSize(14, 14)
+        self.state_dot.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.state_dot.move(40, 40)
+        self.state_dot.setVisible(False)
+        self.state_dot.raise_()
 
         # 模块名（图标右侧，垂直居中）；搜索时在其下方显示别名/说明匹配提示
         self.name_label = StrongBodyLabel(name, self)
@@ -423,7 +442,7 @@ class ModuleFolderTile(CardWidget):
         lay.addLayout(text_col, 1)
 
         # 说明不再占卡片版面，改为悬停时的 Fluent 提示
-        self.setToolTip(self._desc)
+        self._update_tooltip()
         self.installEventFilter(ToolTipFilter(self))
 
         self.apply_theme()
@@ -449,6 +468,42 @@ class ModuleFolderTile(CardWidget):
         # 搜索别名/说明匹配提示用主题强调色
         self.match_label.setStyleSheet(
             "color: %s;" % _theme_colors()['accent'])
+        self._apply_state_dot()
+
+    def _update_tooltip(self):
+        """磁贴悬停提示：模块说明 + 当前运行状态 + 右键提示。"""
+        lines = [self._desc]
+        if self._state_tip:
+            lines.append("当前状态：%s" % self._state_tip)
+        lines.append("右键可置顶 / 取消置顶")
+        self.setToolTip('\n'.join(lines))
+
+    def _apply_state_dot(self):
+        """绘制运行状态点：采集中橙色、已连接绿色、否则隐藏。"""
+        state = self._runtime_state
+        if not state:
+            self.state_dot.setVisible(False)
+            return
+        dark = isDarkTheme()
+        ring = "#202329" if dark else "#ffffff"
+        color = "#e0a23c" if state == 'collecting' else "#2ecc71"
+        self.state_dot.setStyleSheet(
+            "QLabel { background-color: %s; border: 2px solid %s;"
+            " border-radius: 7px; }" % (color, ring))
+        self.state_dot.setVisible(True)
+        self.state_dot.raise_()
+
+    def set_runtime_state(self, connected, collecting):
+        """更新模块运行状态（主页定时轮询内核状态后调用）。"""
+        state = ('collecting' if collecting
+                 else ('connected' if connected else ''))
+        if state == self._runtime_state:
+            return
+        self._runtime_state = state
+        self._state_tip = {'collecting': '采集中',
+                           'connected': '已连接'}.get(state, '')
+        self._apply_state_dot()
+        self._update_tooltip()
 
     def _apply_match_text(self):
         """按磁贴实际可用宽度省略匹配提示，避免文字被卡片边缘裁切。"""
@@ -488,6 +543,16 @@ class ModuleFolderTile(CardWidget):
         if hasattr(self, 'match_label'):
             self._apply_match_text()
 
+    def _sync_pin_visibility(self):
+        """按置顶/悬停/焦点状态决定图钉是否显示（键盘聚焦时也可见）。"""
+        fw = QApplication.focusWidget()
+        keep = (self.pin_btn.isChecked()
+                or self.underMouse()
+                or fw is self or fw is self.pin_btn)
+        self.pin_btn.setVisible(keep)
+        if keep:
+            self.pin_btn.raise_()
+
     def enterEvent(self, event):
         """鼠标进入时显示置顶按钮（未置顶的磁贴平时不显示图钉）。"""
         self.pin_btn.setVisible(True)
@@ -495,10 +560,76 @@ class ModuleFolderTile(CardWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        """鼠标离开时隐藏未置顶磁贴的图钉；已置顶的保持显示。"""
-        if not self.pin_btn.isChecked():
-            self.pin_btn.setVisible(False)
+        """鼠标离开时隐藏未置顶磁贴的图钉；已置顶或仍有焦点时保持显示。"""
+        QTimer.singleShot(0, self._sync_pin_visibility)
         super().leaveEvent(event)
+
+    def focusInEvent(self, event):
+        """键盘聚焦：显示图钉并重绘焦点环。"""
+        super().focusInEvent(event)
+        self._sync_pin_visibility()
+        self.update()
+
+    def focusOutEvent(self, event):
+        """失去焦点（含焦点移到图钉子按钮）：延迟同步图钉可见性并重绘。"""
+        super().focusOutEvent(event)
+        QTimer.singleShot(0, self._sync_pin_visibility)
+        self.update()
+
+    def paintEvent(self, event):
+        """卡片底色绘制后叠加键盘焦点环（主题强调色 2px 圆角描边）。"""
+        super().paintEvent(event)
+        if not self.hasFocus():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(_theme_colors()['accent']))
+        pen.setWidth(2)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        radius = self.borderRadius
+        painter.drawRoundedRect(
+            QRectF(self.rect()).adjusted(1, 1, -1, -1), radius, radius)
+        painter.end()
+
+    def keyPressEvent(self, event):
+        """Enter/Space 打开模块；方向键交给主页在磁贴网格间移动焦点。"""
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit()
+            event.accept()
+            return
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right,
+                   Qt.Key.Key_Up, Qt.Key.Key_Down):
+            handler = self._nav_handler
+            if handler is not None and handler(self, key):
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        """只让左键触发打开模块，避免右键/菜单键误打开。"""
+        if event.button() == Qt.MouseButton.LeftButton:
+            super().mouseReleaseEvent(event)
+        else:
+            self.isPressed = False
+            self._updateBackgroundColor()
+            QWidget.mouseReleaseEvent(self, event)
+
+    def _show_context_menu(self, pos):
+        """右键菜单：打开模块 / 置顶或取消置顶（键盘菜单键同样可用）。"""
+        menu = RoundMenu(parent=self)
+        pinned = self.pin_btn.isChecked()
+        open_act = Action(FIF.FOLDER, "打开模块")
+        open_act.triggered.connect(lambda *_: self.clicked.emit())
+        menu.addAction(open_act)
+        menu.addSeparator()
+        pin_act = Action(FIF.UNPIN if pinned else FIF.PIN,
+                         "取消置顶" if pinned else "置顶")
+        pin_act.triggered.connect(
+            lambda *_: self.pin_btn.setChecked(not self.pin_btn.isChecked()))
+        menu.addAction(pin_act)
+        menu.exec(self.mapToGlobal(pos))
 
     def _make_icon(self) -> QIcon:
         """按当前主题生成图标：深/浅 SVG 优先，无效或缺文件回退文字图标。"""
@@ -931,6 +1062,12 @@ class HomePageWidget(QWidget):
         self._dep_install_key = None
         self._dep_install_label = ''
         self._dep_install_log = []
+        # 磁贴运行状态：由主窗口注入状态提供函数，仅主页可见时轮询
+        self._state_provider = None
+        self._runtime_states = {}
+        self._state_timer = QTimer(self)
+        self._state_timer.setInterval(600)
+        self._state_timer.timeout.connect(self._refresh_tile_states)
         self.data_state_changed.connect(self._refresh_data_card)
         self.init_ui()
 
@@ -942,6 +1079,81 @@ class HomePageWidget(QWidget):
         """
         self._modules = modules
         self._rebuild_module_cards()
+
+    def set_state_provider(self, provider):
+        """注入模块运行状态查询函数（返回 {模块名: (connected, collecting)}）。"""
+        self._state_provider = provider
+        self._refresh_tile_states()
+        if self.isVisible():
+            self._state_timer.start()
+
+    def _refresh_tile_states(self):
+        """轮询各模块内核状态并刷新磁贴状态点。"""
+        provider = self._state_provider
+        if provider is None:
+            return
+        try:
+            states = provider() or {}
+        except Exception as e:
+            log.warning("获取模块运行状态失败: %s", e)
+            return
+        if states == self._runtime_states:
+            return
+        self._runtime_states = dict(states)
+        for name, tile in self._tiles.items():
+            connected, collecting = states.get(name, (False, False))
+            try:
+                tile.set_runtime_state(connected, collecting)
+            except RuntimeError:
+                continue
+
+    def _focus_adjacent_tile(self, tile, key):
+        """方向键焦点导航：在可见磁贴中找当前方向上最近的磁贴并聚焦。"""
+        tiles = [t for t in self._tiles.values() if t.isVisible()]
+        if len(tiles) < 2:
+            return False
+        origin = tile.mapTo(self.content, tile.rect().center())
+        best, best_score = None, None
+        for cand in tiles:
+            if cand is tile:
+                continue
+            c = cand.mapTo(self.content, cand.rect().center())
+            dx, dy = c.x() - origin.x(), c.y() - origin.y()
+            if key == Qt.Key.Key_Left:
+                if dx >= -1:
+                    continue
+                score = -dx + abs(dy) * 3
+            elif key == Qt.Key.Key_Right:
+                if dx <= 1:
+                    continue
+                score = dx + abs(dy) * 3
+            elif key == Qt.Key.Key_Up:
+                if dy >= -1:
+                    continue
+                score = -dy + abs(dx) * 3
+            else:
+                if dy <= 1:
+                    continue
+                score = dy + abs(dx) * 3
+            if best_score is None or score < best_score:
+                best, best_score = cand, score
+        if best is None:
+            return False
+        best.setFocus(Qt.FocusReason.TabFocusReason)
+        return True
+
+    def showEvent(self, event):
+        """主页显示时立即刷新并启动状态轮询。"""
+        super().showEvent(event)
+        if self._state_provider is not None:
+            self._refresh_tile_states()
+            if not self._state_timer.isActive():
+                self._state_timer.start()
+
+    def hideEvent(self, event):
+        """主页隐藏时停止轮询，避免后台空转。"""
+        super().hideEvent(event)
+        self._state_timer.stop()
 
     def init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -1918,6 +2130,9 @@ class HomePageWidget(QWidget):
                     tile.pin_btn.toggled.connect(
                         lambda checked, n=name: self._on_pin_toggled(n, checked))
                     self._tiles[name] = tile
+                    connected, collecting = self._runtime_states.get(
+                        name, (False, False))
+                    tile.set_runtime_state(connected, collecting)
                 else:
                     # 复用时同步图钉状态（blockSignals 防触发重排）
                     tile.pin_btn.blockSignals(True)
@@ -1928,6 +2143,7 @@ class HomePageWidget(QWidget):
                     tile.pin_btn.setVisible(
                         bool(name in pinned) or tile.underMouse())
                     tile.apply_theme()
+                tile._nav_handler = self._focus_adjacent_tile
                 flow.addWidget(tile)
 
         # 重建后同步当前搜索条件与数量统计（置顶重排时也走这里）
@@ -1935,6 +2151,16 @@ class HomePageWidget(QWidget):
 
     def _on_pin_toggled(self, name, checked):
         """图钉切换：更新置顶列表（持久化到 app_config.json）并重排磁贴。"""
+        # 键盘操作（焦点在磁贴或其图钉上）时重排后把焦点还给该磁贴，
+        # 否则 Tab/方向键连续操作会因控件重排丢失焦点
+        fw = QApplication.focusWidget()
+        focus_tile = None
+        for tile in self._tiles.values():
+            if fw is tile or (fw is not None and tile.isAncestorOf(fw)):
+                focus_tile = tile
+                break
+        keyboard_focus = bool(focus_tile is not None
+                              and not focus_tile.pin_btn.underMouse())
         pinned = list(app_cfg.pinnedModules.value or [])
         if checked and name not in pinned:
             pinned.append(name)
@@ -1945,6 +2171,10 @@ class HomePageWidget(QWidget):
         except Exception as e:
             log.warning("保存置顶配置失败: %s", e)
         self._rebuild_module_cards()
+        if keyboard_focus and focus_tile.isVisible():
+            QTimer.singleShot(
+                0, lambda t=focus_tile: t.setFocus(
+                    Qt.FocusReason.TabFocusReason))
 
     def _copy_to_clipboard(self, text: str):
         """把文本拷到系统剪贴板，并在状态栏给一个轻提示。"""
@@ -4073,6 +4303,9 @@ class MainWindow(FluentWindow):
 
         # 把模块列表传给主页
         home_page.set_modules(home_modules)
+        # 磁贴运行状态来源：轮询各模块内核的 connected / collecting
+        if hasattr(home_page, 'set_state_provider'):
+            home_page.set_state_provider(self._collect_module_runtime_states)
         # 主页引用（启动时的「项目信息」卡片经它弹出，见 _maybe_show_project_intro）
         self.home_page = home_page
 
@@ -4123,6 +4356,23 @@ class MainWindow(FluentWindow):
         # 放到事件循环里延迟启动：不阻塞窗口显示，失败也能弹 InfoBar 提示
         if self.data_plugin is not None:
             QTimer.singleShot(0, home_page._autostart_data_server)
+
+    def _collect_module_runtime_states(self):
+        """汇总各模块内核运行状态：{模块名: (connected, collecting)}。"""
+        states = {}
+        for name, widget in self.modules.items():
+            if name in ("主页", "设置"):
+                continue
+            kernel = getattr(widget, 'kernel', None)
+            if kernel is None:
+                continue
+            try:
+                connected = bool(kernel.connected_any())
+                collecting = bool(getattr(kernel, 'collecting', False))
+            except Exception:
+                connected, collecting = False, False
+            states[name] = (connected, collecting)
+        return states
 
     @staticmethod
     def _module_key(info, widget):
