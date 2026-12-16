@@ -366,11 +366,14 @@ def lan_ip():
 # 主页
 # ============================================================
 class HomePageWidget(QWidget):
-    """主页面 —— 应用信息头部 + 数据接口入口 + 传感器模块磁贴网格。
+    """主页面 —— 左侧主内容（头部 + 搜索 + 模块网格）+ 右侧数据接口栏。
 
-    顶部一张渐变卡片集中展示应用图标、名称、版本，以及「项目信息」
+    左栏顶部一张卡片集中展示应用图标、名称、版本，以及「项目信息」
     「使用说明」两个入口：点击仍分别打开 `ProjectInfoDialog` 与可滚动的
     `ManualDialog`，功能与原来的整行入口卡完全一致，但不再各占一行。
+
+    右栏固定展示「数据接口」卡片（与滚动区分离，不随模块列表滚动）；
+    插件缺失时整栏隐藏，左侧自动铺满。
 
     模块区保留资源管理器磁贴风格：中性图标徽章 + 模块名 + 简短说明
     + 右上角图钉（置顶）。网格由 SafeAdaptiveFlowLayout 驱动，随窗口
@@ -396,6 +399,7 @@ class HomePageWidget(QWidget):
         self._hero = None
         self._version_pill = None
         self._count_pills = []
+        self._data_rail = None  # 右栏容器（数据接口卡片；插件缺失时整栏隐藏）
         self.data_state_changed.connect(self._refresh_data_card)
         self.init_ui()
 
@@ -412,6 +416,12 @@ class HomePageWidget(QWidget):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
+
+        # 主体两栏：左侧为可滚动主内容（头部 + 搜索 + 模块网格），右侧为固定的
+        # 「数据接口」栏；插件缺失时整栏隐藏，左侧自动铺满
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
 
         self.scroll = SmoothScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -431,11 +441,6 @@ class HomePageWidget(QWidget):
 
         # ========== 应用信息头部（项目信息 / 使用说明入口） ==========
         self.content_layout.addWidget(self._build_hero())
-
-        # ========== 数据接口入口卡片（插件存在时才显示，默认折叠） ==========
-        self._data_card = self._build_data_card()
-        self._data_card.setVisible(False)
-        self.content_layout.addWidget(self._data_card)
 
         # ========== 搜索栏（Ctrl+K 聚焦，输入即过滤模块） ==========
         self.content_layout.addWidget(self._build_search_bar())
@@ -469,7 +474,22 @@ class HomePageWidget(QWidget):
         self._apply_theme_styles()
         self.content_layout.addStretch()
         self.scroll.setWidget(self.content)
-        main_layout.addWidget(self.scroll)
+        body.addWidget(self.scroll, 1)
+
+        # ========== 右栏：数据接口卡片（插件存在时才显示；见 _refresh_data_card） ==========
+        self._data_rail = QWidget(self)
+        self._data_rail.setObjectName("home_data_rail")
+        self._data_rail.setFixedWidth(380)
+        rail_layout = QVBoxLayout(self._data_rail)
+        rail_layout.setContentsMargins(0, 18, 20, 24)
+        rail_layout.setSpacing(12)
+        self._data_card = self._build_data_card()
+        rail_layout.addWidget(self._data_card)
+        rail_layout.addStretch(1)
+        self._data_rail.setVisible(False)
+        body.addWidget(self._data_rail)
+
+        main_layout.addLayout(body)
 
     def _build_search_bar(self):
         """模块搜索栏：Ctrl+K 聚焦，输入即过滤磁贴，Esc 清空。"""
@@ -635,6 +655,13 @@ class HomePageWidget(QWidget):
                 "  border: 1px solid %s;"
                 "  border-radius: 14px;"
                 "}" % (c['card_bg'], c['card_border']))
+        if self._data_rail is not None:
+            # 右栏底色与页面一致，左侧一条细线与主内容分隔
+            self._data_rail.setStyleSheet(
+                "QWidget#home_data_rail {"
+                "  background: %s;"
+                "  border-left: 1px solid %s;"
+                "}" % (c['page_bg'], c['card_border']))
         if self._version_pill is not None:
             self._version_pill.setStyleSheet(
                 "padding: 1px 8px; border-radius: 9px; background: %s;"
@@ -668,20 +695,29 @@ class HomePageWidget(QWidget):
         self._refresh_data_card()
 
     def _build_data_card(self):
-        """数据接口可折叠卡片（与设置页同款的 FluentCard 折叠交互）。
+        """数据接口可折叠卡片（放在主页右栏，默认展开）。
 
-        折叠时：标题 + 运行状态 + 数据接口启停开关；展开后显示地址 /
-        密钥 / 局域网 / 鉴权 / 打开仪表盘等完整内容。服务生命周期只由
-        开关决定，与卡片展开状态解耦。
+        展开时显示运行状态 / 地址 / 密钥 / 局域网 / 鉴权 / 打开仪表盘等完整内容，
+        右上角箭头仍可折叠成一条状态栏；服务生命周期只由开关决定，与卡片展开
+        状态解耦。
         """
-        card = FluentCard("数据接口", expanded=False, icon=FIF.IOT)
+        card = FluentCard("数据接口", expanded=True, icon=FIF.IOT)
         self._data_card = card  # 先持有引用，供构建过程中的 _make_addr_row 等使用
         self._restart_busy = False
 
         # ---- header 右侧：状态点 + 状态文字 + 打开仪表盘 + 启停开关（折叠时可见） ----
+        # 状态点与文字合成一个控件再挂到 header：右栏较窄，避免原生
+        # add_header_widget 的 19px 档间距把标题挤掉
         self._data_status_dot = QLabel(card)
         self._data_status_dot.setFixedSize(10, 10)
-        self._data_status_text = CaptionLabel("未运行")
+        self._data_status_text = CaptionLabel("未运行", card)
+        status_box = QWidget(card)
+        status_lay = QHBoxLayout(status_box)
+        status_lay.setContentsMargins(0, 0, 0, 0)
+        status_lay.setSpacing(6)
+        status_lay.addWidget(self._data_status_dot)
+        status_lay.addWidget(self._data_status_text)
+        status_lay.addStretch(1)
         # 服务运行时在折叠态直接给一个打开仪表盘的入口，无需展开卡片
         self._open_dash_btn = TransparentToolButton(FIF.GLOBE, card)
         self._open_dash_btn.setFixedSize(28, 28)
@@ -696,14 +732,14 @@ class HomePageWidget(QWidget):
         self._sw_server.setOffText("")
         self._sw_server.setToolTip("开启 / 关闭数据接口")
         self._sw_server.checkedChanged.connect(self._on_server_switch)
-        card.add_header_widget(self._data_status_dot)
-        card.add_header_widget(self._data_status_text)
+        card.add_header_widget(status_box)
         card.add_header_widget(self._open_dash_btn)
         card.add_header_widget(self._sw_server)
 
         # ---- 内容区（展开后显示） ----
-        card.add_widget(CaptionLabel(
-            "把实验数据开放给 AI Agent 与浏览器仪表盘"))
+        intro = CaptionLabel("把实验数据开放给 AI Agent 与浏览器仪表盘")
+        intro.setWordWrap(True)
+        card.add_widget(intro)
 
         self._addr_rows = {}
         self._addr_rows['local'] = self._make_addr_row(
@@ -772,6 +808,7 @@ class HomePageWidget(QWidget):
         h.addWidget(cap)
         edit = LineEdit()
         edit.setText(url)
+        edit.setCursorPosition(0)  # 右栏较窄，确保长地址从开头显示而不是停在末尾
         edit.setReadOnly(True)
         edit.setFont(QFont("Consolas", 10))
         h.addWidget(edit, stretch=1)
@@ -796,7 +833,11 @@ class HomePageWidget(QWidget):
         plugin = getattr(self, '_data_plugin', None)
         if self._data_card is None:
             return
-        self._data_card.setVisible(plugin is not None)
+        # 右栏容器与卡片一起显隐：插件缺失时整栏隐藏，左侧主内容自动铺满
+        show = plugin is not None
+        self._data_card.setVisible(show)
+        if self._data_rail is not None:
+            self._data_rail.setVisible(show)
         if plugin is None:
             return
         ok, hint = plugin.available()
@@ -824,6 +865,7 @@ class HomePageWidget(QWidget):
         # 局域网地址行：仅局域网开关 = 开 且有 IP
         self._lan_row.setVisible(lan_on and bool(self._lan_url()))
         self._lan_row._edit.setText(self._lan_url())
+        self._lan_row._edit.setCursorPosition(0)
         # 密钥行：只有「局域网开 + 鉴权开」才有意义——本机回环永远免密钥；
         # 局域网关着时端口只绑回环，令牌既用不上也不该打扰用户
         auth_on = bool(app_cfg.serverAuth.value)
@@ -835,6 +877,7 @@ class HomePageWidget(QWidget):
         # 局域网关着时不该顺手生成一个用不上的密钥
         if token_row_visible:
             self._token_row._edit.setText(self._data_plugin.token or '')
+            self._token_row._edit.setCursorPosition(0)
         # 「在浏览器打开」整行：仅服务运行中
         self._open_row.setVisible(running)
         # flask 未装提示
