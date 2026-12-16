@@ -132,8 +132,23 @@ source .venv/bin/activate
 | **pyqtgraph** | ≥0.13.7 | 高性能交互式绘图（与 matplotlib 至少安装其一） |
 | **numpy** | ≥1.26.0 | 数值计算 |
 | **flask** | ≥3.1.0 | 数据接口插件 flaskserver/（可选依赖，未安装时主页「数据接口」卡片灰显，程序照常运行） |
-| **mcp** | ≥2.3 | 可选：MCP 服务（供 AI Agent 接入，见 6.11；安装：`uv sync --extra mcp` 或 `pip install "mcp>=2.3"`） |
+| **mcp** | ≥2.3 | 可选：MCP 服务（供 AI Agent 接入，见 6.11；安装见下方「可选依赖怎么装」） |
 | ~~PySide6-Fluent-Widgets~~ | — | **已内嵌**，无需安装（见上） |
+
+##### 可选依赖是什么意思？
+
+标「可选」的库**不是启动必需**：不装它们，程序照样能启动和正常使用其他功能，只是对应功能不可用或降级：
+
+| 可选库 | 不装会怎样 | 什么时候才需要 | 怎么装 |
+|---|---|---|---|
+| **mcp**（≥2.3） | 主程序不受影响；运行 `src/flaskserver/mcp_server.py` 时会提示缺依赖并退出 | 要用 AI Agent 接入（MCP 服务，见 6.11） | pip：`pip install "mcp>=2.3"`<br>uv：`uv sync --extra mcp` |
+| **flask**（≥3.1.0） | 主页「数据接口」卡片灰显，其余功能正常 | 要用浏览器仪表盘 / REST 接口（见 6.10） | uv 默认 `uv sync` 已含；pip 需 `pip install flask` |
+| **pyserial**（≥3.5） | 串口功能降级为模拟器模式 | 要连接真实 Arduino / ESP32 | uv 默认已含；pip 需 `pip install pyserial` |
+| **matplotlib / pyqtgraph** | 缺哪个哪个在图表引擎里灰显；至少要装一个 | 绘图 | uv 默认已含；pip 需 `pip install matplotlib pyqtgraph` |
+
+> - **pip 用户**：`requirements.txt` 里 `mcp` 是**注释掉的**，`pip install -r requirements.txt` 不会装它；要 MCP 需要另外执行 `pip install "mcp>=2.3"`。
+> - **uv 用户**：`mcp` 声明在 `pyproject.toml` 的 `[project.optional-dependencies]` 里，默认 `uv sync` 不装；加 `--extra mcp` 才会装：`uv sync --extra mcp`。
+> - **为什么要 ≥2.3**：项目用的是 MCP 2026-07-28 规范，1.x 没有 `server/discover`，会直接报错退出。
 
 ```bash
 pip install PySide6 numpy
@@ -607,7 +622,7 @@ PCD_HEADLESS_HOST=0.0.0.0 PCD_TOKEN=mysecret python src/headless.py
 
 ```bash
 pip install flask          # 插件依赖（可选；未装时主页「数据接口」卡片灰显，程序照常运行）
-pip install -U "mcp>=2.3"  # 仅 MCP 服务需要（1.x 不支持 2026-07-28 规范）
+pip install -U "mcp>=2.3"  # 仅 MCP 服务需要（1.x 不支持 2026-07-28 规范）；uv 用户改用 uv sync --extra mcp
 ```
 
 ### 6.11.在 AI Agent 里接入 MCP（三步）
@@ -616,9 +631,15 @@ MCP 让 Claude Desktop / Cursor / Claude Code / OpenCode 这类客户端能**自
 
 **第 1 步：装 Python 依赖**（MCP 服务是独立 Python 进程，不能用打包好的 exe 代替）
 
+`mcp` 是可选依赖，默认不会随主程序安装，需要手动补上：
+
 ```bash
+# pip / 虚拟环境用户
 pip install -U "mcp>=2.3"   # 必须 2.3+，1.x 没有 2026-07-28 规范
 pip install pyserial        # 只有 local 后端直连串口才需要
+
+# uv 用户（在项目根目录）
+uv sync --extra mcp         # 会额外装上 mcp>=2.3；不带 --extra mcp 时不会装
 ```
 
 **第 2 步：确认数据接口已开启（本机免密钥）**
