@@ -22,6 +22,7 @@ import re
 import html
 import webbrowser
 from pathlib import Path
+from urllib.parse import quote
 
 # 无头模式分流：必须在任何 Qt / qfluentwidgets / core_ui 导入之前判断，
 # 否则无 GUI 环境会在 import 阶段就崩。命中后直接把控制权交给 headless.py，
@@ -106,6 +107,8 @@ from core_ui import (
 )
 # 模块扫描 / 内核加载 / 插件加载
 from module_loader import scan_modules, load_plugins
+# 纯 Python 二维码生成（手机扫码访问局域网数据接口）
+from qr_code import qr_matrix
 # 终端命令行控制台（纯标准库）：GUI 从终端启动时可直接敲命令，见 cli.py
 import cli as cli_console
 
@@ -752,6 +755,136 @@ class DependencyRow(QWidget):
 
 
 # ============================================================
+# 局域网访问二维码
+# ============================================================
+class QRCodeWidget(QWidget):
+    """把 QR 码矩阵绘制成黑白方块（固定白底黑块，暗色主题下也能扫）。"""
+
+    def __init__(self, text='', parent=None):
+        super().__init__(parent)
+        self._matrix = []
+        self.setFixedSize(236, 236)
+        if text:
+            self.set_text(text)
+
+    def set_text(self, text):
+        try:
+            self._matrix = qr_matrix(text)
+        except Exception as e:
+            log.warning("生成二维码失败: %s", e)
+            self._matrix = []
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor('#ffffff'))
+        matrix = self._matrix
+        if not matrix:
+            painter.end()
+            return
+        n = len(matrix)
+        border = 4   # 标准静区：4 个模块宽
+        total = n + border * 2
+        scale = min(self.width(), self.height()) / float(total)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor('#000000'))
+        for y, row in enumerate(matrix):
+            for x, dark in enumerate(row):
+                if not dark:
+                    continue
+                x0 = int(round((x + border) * scale))
+                x1 = int(round((x + border + 1) * scale))
+                y0 = int(round((y + border) * scale))
+                y1 = int(round((y + border + 1) * scale))
+                painter.drawRect(x0, y0, x1 - x0, y1 - y0)
+        painter.end()
+
+
+class LanQrDialog(MessageBoxBase):
+    """局域网访问二维码弹窗：手机扫码直接打开仪表盘并自动登录。"""
+
+    def __init__(self, url, has_token, parent=None):
+        super().__init__(parent)
+        self._url = url
+        self.yesButton.hide()
+        self.cancelButton.setText("关闭")
+        self.cancelButton.setMinimumWidth(80)
+        self.widget.setFixedWidth(400)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(10)
+        icon = IconWidget(FIF.QRCODE.icon(), self)
+        icon.setFixedSize(28, 28)
+        header.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        title = SubtitleLabel("手机扫码访问", self)
+        _f = title.font()
+        _f.setPixelSize(16)
+        title.setFont(_f)
+        header.addWidget(title, 1, Qt.AlignmentFlag.AlignVCenter)
+        close_btn = TransparentToolButton(FIF.CLOSE, self)
+        close_btn.setFixedSize(28, 28)
+        close_btn.setToolTip("关闭")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(self.reject)
+        header.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignTop)
+        self.viewLayout.addLayout(header)
+
+        qr = QRCodeWidget(url, self)
+        qr_row = QHBoxLayout()
+        qr_row.setContentsMargins(0, 4, 0, 4)
+        qr_row.addStretch(1)
+        qr_row.addWidget(qr)
+        qr_row.addStretch(1)
+        self.viewLayout.addLayout(qr_row)
+
+        if has_token:
+            hint_text = ("手机连接同一局域网后扫码即可打开仪表盘，二维码已包含访问密钥，"
+                         "扫码后自动登录。请勿把二维码或链接分享给他人。")
+        else:
+            hint_text = "手机连接同一局域网后扫码即可打开仪表盘（当前未开启访问密钥）。"
+        hint = CaptionLabel(hint_text, self)
+        hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.viewLayout.addWidget(hint)
+
+        url_row = QHBoxLayout()
+        url_row.setContentsMargins(0, 0, 0, 0)
+        url_row.setSpacing(8)
+        edit = LineEdit(self)
+        edit.setText(url)
+        edit.setCursorPosition(0)
+        edit.setReadOnly(True)
+        edit.setFont(QFont("Consolas", 10))
+        edit.setToolTip(url)
+        url_row.addWidget(edit, 1)
+        self._copy_btn = PushButton("复制", self)
+        self._copy_btn.setFixedHeight(30)
+        self._copy_btn.setToolTip("复制完整链接（含访问密钥）")
+        self._copy_btn.clicked.connect(self._copy_url)
+        url_row.addWidget(self._copy_btn)
+        self.viewLayout.addLayout(url_row)
+        self.viewLayout.addStretch(1)
+
+    def _copy_url(self):
+        clip = QGuiApplication.clipboard()
+        if clip:
+            clip.setText(self._url)
+        try:
+            self._copy_btn.setText("已复制")
+        except RuntimeError:
+            return
+        QTimer.singleShot(1200, self._reset_copy_btn)
+
+    def _reset_copy_btn(self):
+        try:
+            self._copy_btn.setText("复制")
+        except RuntimeError:
+            pass
+
+
+# ============================================================
 # 主页
 # ============================================================
 class HomePageWidget(QWidget):
@@ -1208,10 +1341,17 @@ class HomePageWidget(QWidget):
         # 说明文字与按钮合并成一个按钮：点击即用默认浏览器打开仪表盘，
         # 不再需要跑到行尾去点「打开仪表盘」。
         open_row = QHBoxLayout()
+        open_row.setSpacing(8)
         self._open_btn = PushButton(FIF.GLOBE, "在浏览器打开")
         self._open_btn.setToolTip("用默认浏览器打开数据仪表盘（自动带上访问密钥）")
         self._open_btn.clicked.connect(self._open_browser)
         open_row.addWidget(self._open_btn)
+        # 手机扫码：开启局域网访问后才显示，二维码内含访问密钥可直接登录
+        self._qr_btn = PushButton(FIF.QRCODE, "手机扫码")
+        self._qr_btn.setToolTip("显示二维码，手机扫码直接打开仪表盘")
+        self._qr_btn.clicked.connect(self._show_lan_qr)
+        self._qr_btn.setVisible(False)
+        open_row.addWidget(self._qr_btn)
         open_row.addStretch()
         self._open_row = QWidget()
         self._open_row.setLayout(open_row)
@@ -1471,9 +1611,17 @@ class HomePageWidget(QWidget):
         self._sw_autostart.blockSignals(False)
         self._sw_autostart.setEnabled(ok)
         # 局域网地址行：仅局域网开关 = 开 且有 IP
-        self._lan_row.setVisible(lan_on and bool(self._lan_url()))
-        self._lan_row._edit.setText(self._lan_url())
+        lan_url = self._lan_url()
+        lan_ready = bool(running and lan_on and lan_url)
+        self._lan_row.setVisible(lan_on and bool(lan_url))
+        self._lan_row._edit.setText(lan_url)
         self._lan_row._edit.setCursorPosition(0)
+        # 手机扫码按钮：仅在服务运行 + 局域网访问开 + 有 IP 时显示
+        self._qr_btn.setVisible(lan_ready)
+        self._qr_btn.setToolTip(
+            "显示二维码：手机扫码直接打开仪表盘"
+            + ("并自动登录（二维码含访问密钥）"
+               if bool(app_cfg.serverAuth.value) else ""))
         # 密钥行：只有「局域网开 + 鉴权开」才有意义——本机回环永远免密钥；
         # 局域网关着时端口只绑回环，令牌既用不上也不该打扰用户
         auth_on = bool(app_cfg.serverAuth.value)
@@ -1512,6 +1660,41 @@ class HomePageWidget(QWidget):
         if not ip:
             return ''
         return 'http://%s:%s' % (ip, app_cfg.serverPort.value)
+
+    def _lan_qr_url(self):
+        """返回 (手机扫码 URL, 是否带访问密钥)。开启鉴权时自动附带 ?token=。"""
+        url = self._lan_url()
+        if not url:
+            return '', False
+        if bool(app_cfg.serverAuth.value):
+            try:
+                token = self._data_plugin.token or ''
+            except Exception:
+                token = ''
+            if token:
+                sep = '&' if '?' in url else '?'
+                return '%s%stoken=%s' % (url, sep, quote(token, safe='')), True
+        return url, False
+
+    def _show_lan_qr(self):
+        """弹出局域网访问二维码（含 token 时手机扫码直接登录）。"""
+        if not self._data_plugin.is_running():
+            return
+        if not self._lan_url():
+            InfoBar.warning(title="无法生成二维码", content="未检测到局域网地址",
+                            duration=3000, position=InfoBarPosition.TOP,
+                            parent=self.window())
+            return
+        if bool(app_cfg.serverAuth.value):
+            self._ensure_lan_token()
+        url, has_token = self._lan_qr_url()
+        if not url:
+            InfoBar.warning(title="无法生成二维码", content="未检测到局域网地址",
+                            duration=3000, position=InfoBarPosition.TOP,
+                            parent=self.window())
+            return
+        dialog = LanQrDialog(url, has_token, self.window())
+        dialog.exec()
 
     # ---- 数据接口卡片：控件行为 ----
     def _on_server_switch(self, checked):
