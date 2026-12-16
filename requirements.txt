@@ -2,22 +2,23 @@
 # PySide6 是唯一需要安装的 UI 依赖。
 # WinUI3 风格组件库（qfluentwidgets / qframelesswindow / darkdetect）已随源码
 # 内嵌在 src/ 下，无需 pip 安装；来源、版本与许可证见 src/_vendor/README.md
-PySide6>=6.4.0
+PySide6>=6.8.0
 
 # 数值计算
-numpy>=1.21.0
+numpy>=1.26.0
 
 # 串口通信（连接真实下位机必需，缺失时会降级到模拟器模式）
 pyserial>=3.5
 
 # 绘图引擎（至少安装一个，两者都装也没问题）
-matplotlib>=3.5.0
-pyqtgraph>=0.13.0
+matplotlib>=3.8.0
+pyqtgraph>=0.13.7
 
 # 数据接口插件 flaskserver/（可选：不装则主页「数据接口」灰显，程序照常运行）
-flask>=3.0
+flask>=3.1.0
 
 # MCP 服务（可选；只有给 AI Agent 用才需要。1.x 不支持 2026-07-28 规范）
+# 安装：pip install "mcp>=2.3"（用 uv 时：uv sync --extra mcp）
 # mcp>=2.3
 
 #如果网络较慢，可以加上国内镜像，例如：

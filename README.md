@@ -126,12 +126,13 @@ source .venv/bin/activate
 
 | 库 | 版本 | 用途 |
 |----|------|------|
-| **PySide6** | ≥6.4.0 | 图形界面框架（唯一需要安装的 UI 依赖） |
+| **PySide6** | ≥6.8.0 | 图形界面框架（唯一需要安装的 UI 依赖） |
 | **pyserial** | ≥3.5 | 串口通信（可选依赖，未安装时串口功能优雅降级，模拟器模式不受影响） |
-| **matplotlib** | ≥3.5.0 | 数据可视化（默认绘图引擎，与 pyqtgraph 至少安装其一） |
-| **pyqtgraph** | ≥0.13.0 | 高性能交互式绘图（与 matplotlib 至少安装其一） |
-| **numpy** | ≥1.21.0 | 数值计算 |
-| **flask** | ≥3.0 | 数据接口插件 flaskserver/（可选依赖，未安装时主页「数据接口」卡片灰显，程序照常运行） |
+| **matplotlib** | ≥3.8.0 | 数据可视化（默认绘图引擎，与 pyqtgraph 至少安装其一） |
+| **pyqtgraph** | ≥0.13.7 | 高性能交互式绘图（与 matplotlib 至少安装其一） |
+| **numpy** | ≥1.26.0 | 数值计算 |
+| **flask** | ≥3.1.0 | 数据接口插件 flaskserver/（可选依赖，未安装时主页「数据接口」卡片灰显，程序照常运行） |
+| **mcp** | ≥2.3 | 可选：MCP 服务（供 AI Agent 接入，见 6.11；安装：`uv sync --extra mcp` 或 `pip install "mcp>=2.3"`） |
 | ~~PySide6-Fluent-Widgets~~ | — | **已内嵌**，无需安装（见上） |
 
 ```bash
@@ -142,6 +143,8 @@ pip install pyserial
 pip install matplotlib pyqtgraph
 # 可选（数据接口插件 flaskserver/，供 AI Agent / 浏览器仪表盘）:
 pip install flask
+# 可选（MCP 服务，供 AI Agent 接入，需要 MCP 2026-07-28 规范）:
+pip install "mcp>=2.3"
 ```
 或者
 ```bash
@@ -194,6 +197,7 @@ uv run ./src/main.py   # 启动主程序（自动使用项目环境，无需手�
 - **`uv run <命令>`** 不用先 `activate`，它临时把项目环境放到最前面执行命令，例如 `uv run ./src/test_serial.py`、`uv run python -c "import PySide6"`。
 - **默认走清华 PyPI 镜像**（写在 `pyproject.toml` 的 `[[tool.uv.index]]`），国内无需再加 `-i`。海外网络想换回官方源：`uv sync --default-index https://pypi.org/simple`。
 - **打包工具单独分组**：`uv sync` 默认会装 `dev` 组里的 PyInstaller；要纯净的运行时环境用 `uv sync --no-dev`。
+- **MCP 服务是可选依赖**：`mcp>=2.3` 放在 `[project.optional-dependencies]` 的 `mcp` 组里，只有 AI Agent 接入（见 6.11）才需要，用 `uv sync --extra mcp` 安装；不带它主程序照常运行。
 - 想升级依赖版本：`uv lock --upgrade` 后重新 `uv sync`。
 - 项目是「脚本式应用」而非可安装的包，`pyproject.toml` 里已用 `[tool.uv] package = false` 声明，因此 `uv build` 会被跳过——打包仍走 `PhysChem-DigitizerP.spec`：
 

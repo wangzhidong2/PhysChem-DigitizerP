@@ -42,13 +42,19 @@ classifiers = [
 #   内嵌在 src/ 下（约 4 MB），不再作为 pip 依赖；来源、版本与许可证见
 #   src/_vendor/README.md。因此这里只保留 PySide6。
 dependencies = [
-    "PySide6>=6.4.0",                       # 图形界面框架（唯一需要安装的 UI 依赖）
-    "numpy>=1.21.0",                        # 数值计算
+    "PySide6>=6.8.0",                       # 图形界面框架（唯一需要安装的 UI 依赖）
+    "numpy>=1.26.0",                        # 数值计算
     "pyserial>=3.5",                        # 串口通信（可选依赖，缺失降级为模拟器模式）
-    "matplotlib>=3.5.0",                    # 绘图引擎（与 pyqtgraph 至少安装其一）
-    "pyqtgraph>=0.13.0",                    # 绘图引擎（与 matplotlib 至少安装其一）
-    "flask>=3.0",                           # 数据接口插件 flaskserver/（可选依赖，缺失时主页卡片灰显）
+    "matplotlib>=3.8.0",                    # 绘图引擎（与 pyqtgraph 至少安装其一）
+    "pyqtgraph>=0.13.7",                    # 绘图引擎（与 matplotlib 至少安装其一）
+    "flask>=3.1.0",                         # 数据接口插件 flaskserver/（可选依赖，缺失时主页卡片灰显）
 ]
+
+# 可选依赖：只有使用 MCP 服务（flaskserver/mcp_server.py，供 AI Agent 接入）才需要。
+# 安装方式：uv sync --extra mcp  或  pip install "mcp>=2.3"
+# （mcp 1.x 没有 MCP 2026-07-28 规范的 server/discover）
+[project.optional-dependencies]
+mcp = ["mcp>=2.3"]
 
 [project.urls]
 Homepage = "https://github.com/wangzhidong2/PhysChem-DigitizerP"
@@ -62,7 +68,7 @@ GitCode = "https://gitcode.com/wangzhidong2/PhysChem-DigitizerP"
 #   uv sync --no-dev 只要运行时环境（打包时常用）
 [dependency-groups]
 dev = [
-    "pyinstaller>=6.6",                     # 打包，配置见 PhysChem-DigitizerP.spec
+    "pyinstaller>=6.11",                    # 打包，配置见 PhysChem-DigitizerP.spec
 ]
 
 [tool.uv]
