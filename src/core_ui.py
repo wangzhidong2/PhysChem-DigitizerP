@@ -7242,7 +7242,7 @@ class ChannelPanelMixin:
         self._start_kernel_timers()
 
     #: 窗口内容宽度低于此值时，双栏改为上下单栏（上：设置/数据，下：图表）
-    TWO_COLUMN_NARROW_WIDTH = 1000
+    TWO_COLUMN_NARROW_WIDTH = 860
 
     def resizeEvent(self, event):
         """窗口尺寸变化时切换双栏/单栏布局（不覆盖 QWidget 原有行为）。"""
@@ -7272,7 +7272,7 @@ class ChannelPanelMixin:
             splitter.setSizes([320, 400])
         else:
             splitter.setOrientation(Qt.Orientation.Horizontal)
-            left.setMinimumWidth(450)
+            left.setMinimumWidth(340)
             left.setMinimumHeight(0)
             chart_side.setMinimumHeight(0)
             splitter.setStretchFactor(0, 0)
@@ -7282,7 +7282,7 @@ class ChannelPanelMixin:
     def _build_left_column(self):
         """左栏：顶部「设置/数据」切换 + 下方两页（各自独立滚动）。"""
         left = QWidget()
-        left.setMinimumWidth(450)
+        left.setMinimumWidth(340)
         self._left_panel = left
         v = QVBoxLayout(left)
         v.setContentsMargins(0, 0, 0, 0)
