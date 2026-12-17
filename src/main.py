@@ -1068,8 +1068,10 @@ class HomePageWidget(QWidget):
         self._state_timer = QTimer(self)
         self._state_timer.setInterval(600)
         self._state_timer.timeout.connect(self._refresh_tile_states)
+        self._rail_narrow = None   # 右栏是否已折叠到下方（窄窗口适配）
         self.data_state_changed.connect(self._refresh_data_card)
         self.init_ui()
+        self._apply_responsive_layout()
 
     def set_modules(self, modules):
         """设置模块列表并重建模块卡片区域。
@@ -1165,6 +1167,7 @@ class HomePageWidget(QWidget):
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
+        self._body_layout = body
 
         self.scroll = SmoothScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -1238,6 +1241,7 @@ class HomePageWidget(QWidget):
         rail_layout = QVBoxLayout(self._data_rail)
         rail_layout.setContentsMargins(0, 18, 20, 24)
         rail_layout.setSpacing(12)
+        self._rail_layout = rail_layout
         self._data_card = self._build_data_card()
         rail_layout.addWidget(self._data_card)
         rail_layout.addWidget(self._build_deps_card())
@@ -1245,6 +1249,43 @@ class HomePageWidget(QWidget):
         body.addWidget(self._data_rail)
 
         main_layout.addLayout(body)
+
+    #: 窗口内容宽度低于此值时，右栏（数据接口 + 依赖状态）折叠到模块区下方
+    #: （左栏三列磁贴约需 660px + 右栏 380px，再窄会挤压磁贴）
+    HOME_NARROW_WIDTH = 1000
+
+    def resizeEvent(self, event):
+        """窗口尺寸变化时切换右栏位置（右侧固定栏 / 下方折叠）。"""
+        super().resizeEvent(event)
+        self._apply_responsive_layout()
+
+    def _apply_responsive_layout(self):
+        """窄窗口时把右栏折叠到模块区下方，宽窗口时恢复右侧固定栏。"""
+        rail = getattr(self, '_data_rail', None)
+        if rail is None:
+            return
+        narrow = self.width() < self.HOME_NARROW_WIDTH
+        if narrow == self._rail_narrow:
+            return
+        self._rail_narrow = narrow
+        if narrow:
+            # 从两栏主体移出，插到模块网格下方（滚动区末尾 stretch 之前）
+            self._body_layout.removeWidget(rail)
+            rail.setMinimumWidth(0)
+            rail.setMaximumWidth(16777215)
+            self._rail_layout.setContentsMargins(0, 6, 0, 0)
+            self.content_layout.insertWidget(
+                max(0, self.content_layout.count() - 1), rail)
+        else:
+            # 从滚动内容中移出，放回主体右侧并恢复固定宽度
+            self.content_layout.removeWidget(rail)
+            self._rail_layout.setContentsMargins(0, 18, 20, 24)
+            rail.setFixedWidth(380)
+            self._body_layout.addWidget(rail)
+        rail.show()
+        self.content_layout.activate()
+        self.content.updateGeometry()
+        self._apply_theme_styles()
 
     def _build_search_bar(self):
         """模块搜索栏：Ctrl+K 聚焦，输入即过滤磁贴，Esc 清空。"""
