@@ -7214,7 +7214,8 @@ class ChannelPanelMixin:
         # 页面标题：用 TitleLabel 自动适配主题
         outer.addWidget(TitleLabel(title))
 
-        # 可拖动分栏：默认左侧 450px，右侧图表吃掉剩余宽度
+        # 可拖动分栏：默认左侧 450px，右侧图表吃掉剩余宽度；
+        # 窗口过窄时由 _apply_two_column_responsive() 切换为上下单栏
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(10)
@@ -7224,14 +7225,65 @@ class ChannelPanelMixin:
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([450, 850])
         outer.addWidget(self.splitter, 1)
+        self._two_column_narrow = None
 
-        main_layout.addWidget(page)
+        # 页面放进滚动区：宽窗口时内容刚好铺满、不出现滚动条；
+        # 窄窗口上下单栏时内容高度超过窗口，可整体向下滚动看到完整图表
+        self._page = page
+        page_scroll = SmoothScrollArea()
+        page_scroll.setWidgetResizable(True)
+        page_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        page_scroll.setStyleSheet(scroll_area_style())
+        page_scroll.setWidget(page)
+        self._page_scroll = page_scroll
+        main_layout.addWidget(page_scroll)
+        self._apply_two_column_responsive()
         self._start_kernel_timers()
+
+    #: 窗口内容宽度低于此值时，双栏改为上下单栏（上：设置/数据，下：图表）
+    TWO_COLUMN_NARROW_WIDTH = 1000
+
+    def resizeEvent(self, event):
+        """窗口尺寸变化时切换双栏/单栏布局（不覆盖 QWidget 原有行为）。"""
+        super().resizeEvent(event)
+        self._apply_two_column_responsive()
+
+    def _apply_two_column_responsive(self):
+        """窄窗口时把「左设置 / 右图表」切换为「上设置 / 下图表」单栏。"""
+        splitter = getattr(self, 'splitter', None)
+        left = getattr(self, '_left_panel', None)
+        chart_side = getattr(self, '_chart_side', None)
+        if splitter is None or left is None or chart_side is None:
+            return
+        narrow = self.width() < self.TWO_COLUMN_NARROW_WIDTH
+        if narrow == self._two_column_narrow:
+            return
+        self._two_column_narrow = narrow
+        if narrow:
+            splitter.setOrientation(Qt.Orientation.Vertical)
+            # 单栏时左栏不再强制 450px 最小宽度；保证设置区有足够可读高度，
+            # 图表区保持自身最小高度、随整页滚动完整显示（不会被压扁裁切）
+            left.setMinimumWidth(0)
+            left.setMinimumHeight(300)
+            chart_side.setMinimumHeight(0)
+            splitter.setStretchFactor(0, 0)
+            splitter.setStretchFactor(1, 1)
+            splitter.setSizes([320, 400])
+        else:
+            splitter.setOrientation(Qt.Orientation.Horizontal)
+            left.setMinimumWidth(450)
+            left.setMinimumHeight(0)
+            chart_side.setMinimumHeight(0)
+            splitter.setStretchFactor(0, 0)
+            splitter.setStretchFactor(1, 1)
+            splitter.setSizes([450, 850])
 
     def _build_left_column(self):
         """左栏：顶部「设置/数据」切换 + 下方两页（各自独立滚动）。"""
         left = QWidget()
         left.setMinimumWidth(450)
+        self._left_panel = left
         v = QVBoxLayout(left)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
@@ -7371,6 +7423,7 @@ class ChannelPanelMixin:
         v.addWidget(self.chart, 1)
 
         self.card_chart = content
+        self._chart_side = content
         return content
 
     def _on_mode_switched(self, route_key):
