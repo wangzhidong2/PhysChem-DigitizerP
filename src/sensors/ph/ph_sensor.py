@@ -156,7 +156,7 @@ class PhSensorWidget(ChannelPanelMixin, QWidget):
         self.cal_text.setWordWrap(True)
         lay.addWidget(self.cal_text)
 
-        self.edit_cal_btn = PushButton("✏️ 编辑校准参数")
+        self.edit_cal_btn = PushButton(FIF.EDIT, "编辑校准参数")
         self.edit_cal_btn.setFixedHeight(36)
         self.edit_cal_btn.setToolTip("编辑「当前连接」下拉所选路的校准点\n"
                                      "（不同电极各自一套 pH↔ADC 拟合）")
