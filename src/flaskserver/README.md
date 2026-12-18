@@ -58,6 +58,16 @@ pip install -U "mcp>=2.3"
 **在本机点「在浏览器打开」不会带 token**——回环访问本来就免密钥，
 不必把密钥留在浏览器历史里。
 
+### 移动端界面（按 UA 自动切换）
+
+手机 / 平板访问同一地址时，服务端按 `User-Agent` 自动返回**移动版页面**
+（`mobile.html` + `mobile.css` + `mobile.js`），桌面浏览器仍返回桌面版：
+
+- 识别关键词：`iPhone / iPad / Android / HarmonyOS / Mobile / Windows Phone / IEMobile / BlackBerry / Opera Mini / webOS`；
+- 同一 URL 返回不同页面，响应头带 `Vary: User-Agent`；
+- 手工切换：`/?mobile=1` 强制移动版，`/?desktop=1` 强制桌面版（移动版设置里也有「切换到桌面版界面」入口）；
+- 移动版复用同一套 REST API 与访问密钥（`localStorage` 保存，支持 `?token=`），包含模块列表、实时数值、ECharts 曲线、开始 / 暂停 / 继续采集、清除数据、CSV 导出、通道增删与连接、实验参数编辑、设置与局域网开关。
+
 ### 从桌面端打开仪表盘
 
 卡片里的「在浏览器打开」直接在默认浏览器打开当前服务地址（回环时是
