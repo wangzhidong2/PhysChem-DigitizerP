@@ -601,6 +601,8 @@ class ElectronicsSensorWidget(ChannelPanelMixin, QWidget):
         if kind == EVENT_CHANNELS_CHANGED:
             sync_kernel_channels(self)
             self._sync_param_cards()
+            if data.get('cleared'):
+                self._apply_cleared_ui()
             self.update_stats()
             self.update_chart()
             return
