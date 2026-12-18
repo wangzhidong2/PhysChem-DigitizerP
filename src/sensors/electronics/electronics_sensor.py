@@ -631,9 +631,27 @@ class ElectronicsSensorWidget(ChannelPanelMixin, QWidget):
         self.data_text.verticalScrollBar().setValue(
             self.data_text.verticalScrollBar().maximum())
 
+    def _apply_cleared_ui(self):
+        """数据已清空：重置本模块的数据展示控件。"""
+        # 内核 clear 不清采集状态；按钮跟随内核，避免显示与实际相反
+        self._collecting = bool(getattr(self.kernel, 'collecting', False))
+        self._refresh_collect_btn()
+        self.data_text.clear()
+        self.stats_label.setText("统计信息: 暂无数据")
+        self.derived_label.setText("等效电阻: —    电功率: —")
+        self.energy_label.setText("累计电能: —    累计电荷: —")
+        for ch in self.channels:
+            live = self._live_rows.get(ch.id)
+            if live:
+                live['value_label'].setText(
+                    '--.- V' if ch.role == 'voltage' else '--.- A')
+                live['raw_label'].setText(f"{ch.name} ADC: ------")
+        self.chart.clear_chart()
+        self._chart_had_data = False
+        self.save_btn.setEnabled(False)
+
     def _apply_started_ui(self):
         self._collecting = True
-        self.data_text.clear()
         self._refresh_collect_btn()
         self.save_btn.setEnabled(False)
         self._switch_mode('live')
