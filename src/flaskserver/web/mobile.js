@@ -7,6 +7,10 @@
 'use strict';
 
 const TOKEN_KEY = 'pcd_token';
+const THEME_CACHE_KEY = 'pcd_theme_mode';
+const ACCENT_CACHE_KEY = 'pcd_accent_color';
+const ACCENT_PRESETS_DEFAULT = ['#0078d4', '#009688', '#107c10', '#ff8c00',
+  '#e81123', '#8764b8', '#607d8b'];
 const SERIES_LIMIT = 1000;
 const LIST_POLL_MS = 3000;
 const DETAIL_POLL_MS = 1000;
@@ -33,6 +37,9 @@ let chart = null;
 const channelRows = new Map();  // cid -> 行控件引用
 let authScope = 'auth';
 let lanBusy = false;
+let webThemeMode = 'system';
+let webAccentColor = '#0078d4';
+let accentPresets = ACCENT_PRESETS_DEFAULT.slice();
 let toastTimer = null;
 let lastDetailErr = '';
 
@@ -77,10 +84,94 @@ function fmtUptime(s) {
   return h + ' 小时' + (m ? ' ' + m + ' 分' : '');
 }
 
-function themeDark() {
+/* ---------- 外观：主题模式 / 强调色（参考 WinUI 3） ---------- */
+function normalizeThemeMode(v) {
+  return (v === 'light' || v === 'dark' || v === 'system') ? v : 'system';
+}
+
+function prefersDark() {
   return !!(window.matchMedia &&
     window.matchMedia('(prefers-color-scheme: dark)').matches);
 }
+
+function resolveDarkMode() {
+  return webThemeMode === 'dark' ||
+    (webThemeMode === 'system' && prefersDark());
+}
+
+function themeDark() {
+  return resolveDarkMode();
+}
+
+function hexToRgba(hex, alpha) {
+  const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return `rgba(0, 120, 212, ${alpha})`;
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+function applyAccentColor(color, cache = true) {
+  let c = String(color || '').trim().toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(c)) c = '#0078d4';
+  webAccentColor = c;
+  document.documentElement.style.setProperty('--accent', c);
+  document.documentElement.style.setProperty('--accent-soft', hexToRgba(c, 0.14));
+  if (cache) {
+    try { localStorage.setItem(ACCENT_CACHE_KEY, c); } catch (e) { /* 忽略 */ }
+  }
+  renderAccentSwatches();
+  const inp = $('m-accent-color');
+  if (inp && String(inp.value).toLowerCase() !== c) inp.value = c;
+}
+
+function renderAccentSwatches() {
+  const box = $('m-accent-swatches');
+  if (!box) return;
+  const list = accentPresets.length ? accentPresets : ACCENT_PRESETS_DEFAULT;
+  const sig = list.join(',') + '#' + webAccentColor;
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.innerHTML = '';
+  list.forEach((c) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'accent-swatch' +
+      (String(c).toLowerCase() === webAccentColor ? ' active' : '');
+    b.style.background = c;
+    b.dataset.color = c;
+    b.title = c;
+    box.appendChild(b);
+  });
+}
+
+function refreshThemeArtifacts() {
+  if (lastDetail) drawChart(lastDetail.series, lastDetail.snap);
+  const theme = resolveDarkMode() ? 'dark' : 'light';
+  document.querySelectorAll('img[data-module-key]').forEach((img) => {
+    img.src = `/api/modules/${enc(img.dataset.moduleKey)}/icon.svg?theme=${theme}`;
+  });
+}
+
+function applyThemeMode(mode, cache = true) {
+  webThemeMode = normalizeThemeMode(mode);
+  document.documentElement.dataset.theme = resolveDarkMode() ? 'dark' : 'light';
+  if (cache) {
+    try { localStorage.setItem(THEME_CACHE_KEY, webThemeMode); } catch (e) { /* 忽略 */ }
+  }
+  const seg = $('m-theme-seg');
+  if (seg) {
+    seg.querySelectorAll('button[data-theme-mode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.themeMode === webThemeMode);
+    });
+  }
+  if (cache) refreshThemeArtifacts();
+}
+
+/* 先用本地缓存渲染外观，避免首屏闪烁（服务端值随后回填） */
+try {
+  applyThemeMode(localStorage.getItem(THEME_CACHE_KEY) || 'system', false);
+  applyAccentColor(localStorage.getItem(ACCENT_CACHE_KEY) || '#0078d4', false);
+} catch (e) { /* 忽略 */ }
 
 function toast(msg) {
   const box = $('toast');
@@ -292,6 +383,7 @@ function moduleIcon(name, key) {
   const box = el('span', 'module-icon');
   const img = document.createElement('img');
   img.alt = '';
+  img.dataset.moduleKey = key;
   img.src = `/api/modules/${enc(key)}/icon.svg?theme=${themeDark() ? 'dark' : 'light'}`;
   img.addEventListener('error', () => {
     box.textContent = iconText(name, key);
@@ -1201,12 +1293,80 @@ function maybeRefreshSettings() {
   loadSettings(currentCid, false);
 }
 
+/* ---------- 外观设置（与服务端 / 桌面版网页共享） ---------- */
+async function refreshWebAppearance() {
+  try {
+    const d = await api('/api/settings/web');
+    if (Array.isArray(d.accent_presets) && d.accent_presets.length) {
+      accentPresets = d.accent_presets.slice();
+    }
+    if (d.theme_mode) applyThemeMode(d.theme_mode);
+    if (d.accent_color) applyAccentColor(d.accent_color);
+  } catch (e) { /* 保留本地缓存外观 */ }
+}
+
+async function onMobileThemePick(mode) {
+  const next = normalizeThemeMode(mode);
+  if (next === webThemeMode) return;
+  applyThemeMode(next);
+  try {
+    await api('/api/settings/web', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme_mode: next }),
+    });
+    toast('应用主题已切换');
+  } catch (e) {
+    toast('主题保存失败：' + e.message);
+  }
+}
+
+async function onMobileAccentPick(color) {
+  const next = String(color || '').trim().toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(next)) return;
+  applyAccentColor(next);
+  try {
+    const d = await api('/api/settings/web', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accent_color: next }),
+    });
+    if (d.accent_color) applyAccentColor(d.accent_color);
+    toast('主题色已更新');
+  } catch (e) {
+    toast('主题色保存失败：' + e.message);
+  }
+}
+
+async function onRegenerateTokenMobile() {
+  if (!window.confirm('确认重新生成局域网访问密钥？\n旧密钥会立即失效（本机访问不受影响）。')) {
+    return;
+  }
+  const btn = $('token-regen');
+  if (btn) btn.disabled = true;
+  try {
+    const d = await api('/api/token/regenerate', { method: 'POST' });
+    if (d.token) {
+      setToken(d.token);
+      $('token-input').value = d.token;
+      $('token-regen-hint').textContent = '新密钥已填入上方输入框，旧密钥已失效';
+      toast('局域网访问密钥已重新生成');
+      if (currentKey) refreshDetail();
+    }
+  } catch (e) {
+    toast('重新生成密钥失败：' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 /* ---------- 设置弹层 ---------- */
 function openSheet() {
   $('token-input').value = getToken();
   $('sheet').classList.remove('hidden');
   $('sheet-mask').classList.remove('hidden');
   refreshHealth(true);
+  refreshWebAppearance();
 }
 
 function closeSheet() {
@@ -1233,6 +1393,7 @@ async function saveTokenFromSheet() {
 
 /* ---------- 启动 ---------- */
 async function startApp() {
+  await refreshWebAppearance();
   await refreshHealth();
   await loadModules();
   startListPolling();
@@ -1269,7 +1430,19 @@ function bindEvents() {
     loadSettings(currentCid, true);
   });
   $('token-save').addEventListener('click', saveTokenFromSheet);
+  $('token-regen').addEventListener('click', onRegenerateTokenMobile);
   $('lan-switch').addEventListener('change', onLanToggle);
+  $('m-theme-seg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-theme-mode]');
+    if (btn) onMobileThemePick(btn.dataset.themeMode);
+  });
+  $('m-accent-swatches').addEventListener('click', (e) => {
+    const btn = e.target.closest('button.accent-swatch');
+    if (btn) onMobileAccentPick(btn.dataset.color);
+  });
+  $('m-accent-color').addEventListener('change', () => {
+    onMobileAccentPick($('m-accent-color').value);
+  });
   $('login-submit').addEventListener('click', submitLogin);
   $('login-token').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submitLogin();
@@ -1287,7 +1460,8 @@ function bindEvents() {
   if (window.matchMedia) {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onTheme = () => {
-      if (lastDetail) drawChart(lastDetail.series, lastDetail.snap);
+      if (webThemeMode !== 'system') return;
+      applyThemeMode('system');
     };
     if (mq.addEventListener) mq.addEventListener('change', onTheme);
     else if (mq.addListener) mq.addListener(onTheme);

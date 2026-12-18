@@ -40,6 +40,16 @@ _LOG_LEVELS = ('warning', 'info', 'debug')
 _LOG_DEFAULTS = {'enabled': True, 'level': 'info', 'max_entries': 5000}
 _READ_TIMEOUT_S = 8.0
 
+#: 网页仪表盘外观默认值（与桌面端设置分开，存 app_config.json → WebDashboard）
+WEB_DEFAULT_THEME_MODE = 'system'
+WEB_THEME_MODES = ('system', 'light', 'dark')
+WEB_DEFAULT_ACCENT = '#0078d4'
+WEB_ACCENT_PRESETS = (
+    '#0078d4', '#009688', '#107c10', '#ff8c00',
+    '#e81123', '#8764b8', '#607d8b',
+)
+_ACCENT_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
+
 #: 移动端 UA 识别关键词（不区分大小写）。iPad 经典 UA 含 Mobile；
 #: iPadOS 13+ 桌面模式 UA 与 macOS 相同，无法仅靠 UA 区分，按桌面端处理。
 _MOBILE_UA_RE = re.compile(
@@ -86,6 +96,78 @@ def _font_file_for(base_name):
         if p.is_file():
             return p, mime
     return None, None
+
+
+def _web_dashboard_defaults():
+    return {
+        'FontFamily': WEB_FONT_FACE,
+        'ThemeMode': WEB_DEFAULT_THEME_MODE,
+        'AccentColor': WEB_DEFAULT_ACCENT,
+    }
+
+
+def _read_web_dashboard_config():
+    """读取 app_config.json 的 WebDashboard 设置（文件缺失/损坏回退默认）。"""
+    cfg = _web_dashboard_defaults()
+    try:
+        with open(_APP_CONFIG_PATH, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        web = data.get('WebDashboard') or {}
+        if isinstance(web.get('FontFamily'), str):
+            cfg['FontFamily'] = web['FontFamily']
+        if web.get('ThemeMode') in WEB_THEME_MODES:
+            cfg['ThemeMode'] = web['ThemeMode']
+        color = web.get('AccentColor')
+        if isinstance(color, str) and _ACCENT_RE.match(color):
+            cfg['AccentColor'] = color
+    except Exception:
+        pass
+    return cfg
+
+
+def _write_web_dashboard_config(**changes):
+    """把网页外观设置写回 app_config.json 的 WebDashboard（保留其余字段）。"""
+    with _LOG_CFG_LOCK:
+        try:
+            with open(_APP_CONFIG_PATH, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        web = data.get('WebDashboard')
+        if not isinstance(web, dict):
+            web = {}
+            data['WebDashboard'] = web
+        for key, value in changes.items():
+            web[key] = value
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix='app_config.', suffix='.tmp',
+                                       dir=str(_APP_CONFIG_PATH.parent))
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=4)
+            os.replace(tmp, str(_APP_CONFIG_PATH))
+            tmp = None
+        finally:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+
+
+def _app_version():
+    """从 src/main.py 提取 APP_VERSION（打包后源码缺失时返回空串）。"""
+    try:
+        main_py = Path(__file__).resolve().parent.parent / 'main.py'
+        m = re.search(r'^APP_VERSION\s*=\s*["\']([^"\']+)["\']',
+                      main_py.read_text(encoding='utf-8'), re.M)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return ''
 
 
 def lan_ip():
@@ -305,6 +387,7 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
             'ok': True,
             'plugin': 'flaskserver',
             'version': 2,
+            'app_version': _app_version(),
             'uptime_s': round(time.time() - app._start_time, 1),
             'flask': True,
             'modules_n': len(service.keys()),
@@ -699,18 +782,45 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
     # --------------------------------------------------------
     # 网页字体与外观设置
     #
-    # 字体选择存服务端（app_cfg.webFontFamily）而非 localStorage：
-    # 局域网下手机/别的电脑打开仪表盘即自动用上同一字体，换浏览器也一致，
-    # 且与桌面端「应用字体」互不干扰。
+    # 字体 / 主题模式 / 强调色存服务端（app_cfg.web* / app_config.json
+    # 的 WebDashboard）而非 localStorage：局域网下手机、别的电脑打开即
+    # 用同一套外观，换浏览器也一致，且与桌面端设置互不干扰。
     # --------------------------------------------------------
+    _WEB_CFG_ATTRS = {
+        'FontFamily': 'webFontFamily',
+        'ThemeMode': 'webThemeMode',
+        'AccentColor': 'webAccentColor',
+    }
+
+    def _web_cfg_value(key):
+        """读取一项网页外观设置；桌面端（app_cfg 存在）优先走 qconfig。"""
+        defaults = _web_dashboard_defaults()
+        if app_cfg is not None:
+            item = getattr(app_cfg, _WEB_CFG_ATTRS.get(key, ''), None)
+            if item is not None:
+                val = item.value
+                if key == 'FontFamily' and isinstance(val, str):
+                    return val
+                if key == 'ThemeMode' and val in WEB_THEME_MODES:
+                    return val
+                if (key == 'AccentColor' and isinstance(val, str)
+                        and _ACCENT_RE.match(val)):
+                    return val
+        return _read_web_dashboard_config().get(key, defaults[key])
+
+    def _web_cfg_set(key, value):
+        """写入一项网页外观设置（桌面端写 qconfig，无头模式写文件）。"""
+        if app_cfg is not None:
+            item = getattr(app_cfg, _WEB_CFG_ATTRS[key], None)
+            if item is not None:
+                item.value = value
+                app_cfg.save()
+                return
+        _write_web_dashboard_config(**{key: value})
+
     def _web_font_family():
         """当前仪表盘字体名；'' 表示系统默认。配置缺失时回退内嵌字体。"""
-        if app_cfg is None:
-            return WEB_FONT_FACE
-        try:
-            return str(app_cfg.webFontFamily.value or '')
-        except Exception:
-            return WEB_FONT_FACE
+        return _web_cfg_value('FontFamily')
 
     @app.route('/font.css')
     def font_css():
@@ -777,6 +887,15 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
         return jsonify({'ok': True, 'font': _web_font_family(),
                         'font_embedded': font_ok, 'font_name': WEB_FONT_FACE,
                         'choices': choices,
+                        # 网页外观（独立于桌面端）：主题模式 + 强调色
+                        'theme_mode': _web_cfg_value('ThemeMode'),
+                        'accent_color': _web_cfg_value('AccentColor'),
+                        'theme_modes': [
+                            {'value': 'system', 'label': '跟随系统'},
+                            {'value': 'light', 'label': '浅色'},
+                            {'value': 'dark', 'label': '深色'},
+                        ],
+                        'accent_presets': list(WEB_ACCENT_PRESETS),
                         # 局域网访问：以当前实际监听的 app 为准（重启后由插件回填）
                         'lan_access': lan_on,
                         'lan_available': bool(ip),
@@ -793,22 +912,42 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
         body = _json_body()
         if 'lan_access' in body:
             return _set_lan_access(body.get('lan_access'))
-        if app_cfg is None:
-            return _error(503, 'not_supported', '当前运行方式不支持修改网页设置')
-        font = body.get('font')
-        if not isinstance(font, str):
-            return _error(400, 'bad_request', 'font 必须是字符串')
-        font = font.strip()
-        allowed = {c[0] for c in WEB_FONT_CHOICES} | {WEB_FONT_FACE}
-        if font not in allowed:
-            return _error(400, 'bad_value',
-                          '不支持的字体：%s' % (font or '(空)'))
+        updates = {}
+        if 'font' in body:
+            font = body.get('font')
+            if not isinstance(font, str):
+                return _error(400, 'bad_request', 'font 必须是字符串')
+            font = font.strip()
+            allowed = {c[0] for c in WEB_FONT_CHOICES} | {WEB_FONT_FACE}
+            if font not in allowed:
+                return _error(400, 'bad_value',
+                              '不支持的字体：%s' % (font or '(空)'))
+            updates['FontFamily'] = font
+        if 'theme_mode' in body:
+            mode = str(body.get('theme_mode') or '').strip().lower()
+            if mode not in WEB_THEME_MODES:
+                return _error(400, 'bad_value',
+                              'theme_mode 必须是 %s 之一'
+                              % ', '.join(WEB_THEME_MODES))
+            updates['ThemeMode'] = mode
+        if 'accent_color' in body:
+            color = str(body.get('accent_color') or '').strip()
+            if not _ACCENT_RE.match(color):
+                return _error(400, 'bad_value',
+                              'accent_color 必须是 #RRGGBB 颜色值')
+            updates['AccentColor'] = color.lower()
+        if not updates:
+            return _error(400, 'bad_request', '缺少可设置的字段')
         try:
-            app_cfg.webFontFamily.value = font
-            app_cfg.save()
+            for key, value in updates.items():
+                _web_cfg_set(key, value)
         except Exception as e:
             return _error(500, 'save_failed', '保存失败：%s' % e)
-        return jsonify({'ok': True, 'font': font, 'message': '字体已切换'})
+        return jsonify({'ok': True,
+                        'font': _web_cfg_value('FontFamily'),
+                        'theme_mode': _web_cfg_value('ThemeMode'),
+                        'accent_color': _web_cfg_value('AccentColor'),
+                        'message': '网页设置已更新'})
 
     # --------------------------------------------------------
     # 运行日志设置（与桌面端设置页共用 app_config.json）
