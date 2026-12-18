@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3f5f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16171a" media="(prefers-color-scheme: dark)">
+<title>PhysChem 实验仪表盘</title>
+<!-- 内嵌字体：HarmonyOS Sans SC（由服务端 /font.css 生成 @font-face） -->
+<link rel="stylesheet" href="font.css">
+<link rel="stylesheet" href="mobile.css">
+</head>
+<body>
+<header id="appbar">
+  <button id="back-btn" class="icon-btn hidden" type="button" aria-label="返回">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none"
+         stroke="currentColor" stroke-width="2" stroke-linecap="round"
+         stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+  </button>
+  <div class="appbar-title">
+    <span id="page-title">PhysChem</span>
+    <span id="page-sub" class="appbar-sub">实验数据仪表盘</span>
+  </div>
+  <button id="refresh-btn" class="icon-btn" type="button" aria-label="刷新">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none"
+         stroke="currentColor" stroke-width="2" stroke-linecap="round"
+         stroke-linejoin="round">
+      <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+      <path d="M21 3v6h-6"/>
+    </svg>
+  </button>
+  <button id="menu-btn" class="icon-btn" type="button" aria-label="设置">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none"
+         stroke="currentColor" stroke-width="2" stroke-linecap="round"
+         stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </svg>
+  </button>
+</header>
+
+<main id="view-home" class="view">
+  <section class="card home-head">
+    <div class="health-row">
+      <span id="health-dot" class="dot"></span>
+      <span id="health-text">连接中…</span>
+      <span id="module-count" class="muted"></span>
+    </div>
+    <div class="hint">选择模块查看实时数据、控制通道与曲线</div>
+  </section>
+  <div id="module-list" class="module-list"></div>
+  <div id="home-empty" class="empty hidden">没有发现传感器模块</div>
+</main>
+
+<main id="view-detail" class="view hidden">
+  <section class="card stat-card">
+    <div class="stat-top">
+      <div class="stat-state">
+        <span id="detail-dot" class="dot"></span>
+        <span id="detail-state">未连接</span>
+      </div>
+      <div class="stat-points"><span id="detail-points">0</span> 点</div>
+    </div>
+    <div class="stat-latest">
+      <span id="detail-latest">—</span>
+      <span id="detail-label" class="stat-label"></span>
+    </div>
+    <div class="btn-row">
+      <button id="collect-btn" class="btn primary grow" type="button">开始采集</button>
+      <button id="clear-btn" class="btn" type="button">清除</button>
+      <button id="csv-btn" class="btn" type="button">CSV</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">实时曲线</div>
+    <div id="chart" class="chart"></div>
+  </section>
+
+  <section class="card hidden" id="actions-card">
+    <div class="card-title">快捷操作</div>
+    <div id="actions-list" class="btn-wrap"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-title-row">
+      <span class="card-title">通道</span>
+      <button id="add-channel-btn" class="btn small" type="button">＋ 新增通道</button>
+    </div>
+    <div id="channel-list" class="channel-list"></div>
+    <div id="channel-empty" class="empty small hidden">暂无通道</div>
+  </section>
+
+  <section class="card">
+    <div class="card-title-row">
+      <span class="card-title">实验参数</span>
+      <span id="param-status" class="param-status"></span>
+    </div>
+    <div id="param-channel-row" class="field-row hidden">
+      <label class="field-label" for="param-channel">当前通道</label>
+      <select id="param-channel" class="input"></select>
+    </div>
+    <div id="param-list" class="param-list"></div>
+  </section>
+
+  <details class="card details-card">
+    <summary class="card-title">实验信息</summary>
+    <pre id="detail-params" class="params-text"></pre>
+  </details>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+
+<!-- 设置底部弹层 -->
+<div id="sheet-mask" class="mask hidden"></div>
+<section id="sheet" class="sheet hidden" aria-label="设置">
+  <header class="sheet-head">
+    <span class="sheet-title">设置</span>
+    <button id="sheet-close" class="icon-btn" type="button" aria-label="关闭">✕</button>
+  </header>
+  <div class="sheet-body">
+    <div class="sheet-section">
+      <div class="sheet-section-title">服务状态</div>
+      <div id="service-info" class="muted">—</div>
+    </div>
+    <div class="sheet-section">
+      <div class="sheet-section-title">访问密钥</div>
+      <div class="token-row">
+        <input id="token-input" class="input" type="password"
+               placeholder="输入局域网访问密钥" autocomplete="off"
+               spellcheck="false">
+        <button id="token-save" class="btn primary" type="button">保存</button>
+      </div>
+      <div class="hint">本机访问免密钥；局域网访问需要密钥，与桌面版网页共用同一密钥</div>
+    </div>
+    <div class="sheet-section">
+      <div class="sheet-section-title">局域网访问</div>
+      <div class="switch-row">
+        <label class="switch">
+          <input id="lan-switch" type="checkbox">
+          <span class="slider"></span>
+        </label>
+        <span id="lan-state" class="muted">关闭</span>
+      </div>
+      <div id="lan-hint" class="hint">开启后同一网络内的设备可访问本仪表盘</div>
+    </div>
+    <div class="sheet-section">
+      <a class="btn block" href="/?desktop=1">切换到桌面版界面</a>
+    </div>
+  </div>
+</section>
+
+<!-- 局域网访问密钥登录 -->
+<div id="login" class="login hidden">
+  <div class="login-card">
+    <div class="login-logo">PC</div>
+    <div class="login-title">PhysChem 实验仪表盘</div>
+    <div class="login-sub">来自局域网的访问需要密钥，请输入后登录</div>
+    <input id="login-token" class="input" type="password"
+           placeholder="访问密钥" autocomplete="off" spellcheck="false">
+    <button id="login-submit" class="btn primary block" type="button">登 录</button>
+    <div id="login-hint" class="hint">密钥可在上位机「数据接口」卡片查看或重新生成</div>
+  </div>
+</div>
+
+<script src="echarts.min.js"></script>
+<script src="mobile.js"></script>
+</body>
+</html>

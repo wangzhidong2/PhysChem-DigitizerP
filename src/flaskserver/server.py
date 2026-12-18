@@ -18,6 +18,7 @@ flaskserver.server — Flask app、路由、token 校验、静态托管
 
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -38,6 +39,21 @@ _LOG_CFG_LOCK = threading.Lock()
 _LOG_LEVELS = ('warning', 'info', 'debug')
 _LOG_DEFAULTS = {'enabled': True, 'level': 'info', 'max_entries': 5000}
 _READ_TIMEOUT_S = 8.0
+
+#: 移动端 UA 识别关键词（不区分大小写）。iPad 经典 UA 含 Mobile；
+#: iPadOS 13+ 桌面模式 UA 与 macOS 相同，无法仅靠 UA 区分，按桌面端处理。
+_MOBILE_UA_RE = re.compile(
+    r'(iPhone|iPod|iPad|Android|Windows Phone|IEMobile|BlackBerry|'
+    r'Opera Mini|Opera Mobi|webOS|HarmonyOS|OpenHarmony|Mobile)',
+    re.IGNORECASE)
+
+
+def is_mobile_user_agent(user_agent):
+    """按 User-Agent 判断是否移动端（手机 / 平板）。"""
+    ua = str(user_agent or '')
+    if not ua:
+        return False
+    return bool(_MOBILE_UA_RE.search(ua))
 
 #: 浏览器仪表盘内嵌字体：字体族名 → 文件基准名（不含扩展名）。
 #: 文件基准名带 _Regular 后缀，不能由族名推导，故显式映射。
@@ -897,13 +913,26 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
                         if enabled and ip and port else ''})
 
     # --------------------------------------------------------
-    # 仪表盘静态页（/ 返回 index.html）
+    # 仪表盘静态页（/ 按 UA 自动分流桌面版 / 移动版）
     # --------------------------------------------------------
     @app.route('/')
     def index():
-        resp = app.make_response(app.send_static_file('index.html'))
+        # 显式参数优先：?desktop=1 强制桌面版，?mobile=1 强制移动版（便于测试）
+        force = request.args.get('desktop') or request.args.get('mobile')
+        if request.args.get('desktop') in ('1', 'true', 'yes'):
+            mobile = False
+        elif request.args.get('mobile') in ('1', 'true', 'yes'):
+            mobile = True
+        elif force is not None:
+            mobile = False
+        else:
+            mobile = is_mobile_user_agent(request.headers.get('User-Agent', ''))
+        page = 'mobile.html' if mobile else 'index.html'
+        resp = app.make_response(app.send_static_file(page))
         # 页面本身不缓存：改文案/换版本后刷新即生效
         resp.headers['Cache-Control'] = 'no-cache'
+        # 同一 URL 随 UA 返回不同页面，告知缓存按 UA 区分
+        resp.headers['Vary'] = 'User-Agent'
         return resp
 
     @app.errorhandler(404)
