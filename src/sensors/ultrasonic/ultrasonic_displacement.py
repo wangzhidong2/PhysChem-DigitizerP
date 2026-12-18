@@ -127,9 +127,8 @@ class UltrasonicWidget(ChannelPanelMixin, QWidget):
     # ============================================================
 
     def _apply_started_ui(self):
-        """采集已开始：清空上一轮显示并切到采集状态。"""
+        """采集已开始/继续：保留已有数据并切到采集状态。"""
         self._collecting = True
-        self.data_text.clear()
         self._refresh_collect_btn()
         self.save_btn.setEnabled(False)
         log.info("开始采集（已连接 %d 路）",

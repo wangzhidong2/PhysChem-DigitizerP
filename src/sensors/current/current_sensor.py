@@ -573,9 +573,8 @@ class CurrentSensorWidget(ChannelPanelMixin, QWidget):
 
 
     def _apply_started_ui(self):
-        """采集已开始：清空上一轮显示并切到采集状态。"""
+        """采集已开始/继续：保留已有数据并切到采集状态。"""
         self._collecting = True
-        self.data_text.clear()
         log.info("开始采集（已连接 %d 路）",
                  sum(1 for ch in self.channels
                      if getattr(ch, 'connected', False)))

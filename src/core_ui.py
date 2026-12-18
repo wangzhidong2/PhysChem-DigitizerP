@@ -4716,13 +4716,14 @@ def apply_module_theme(widget, theme=None):
     except Exception:
         pass
 
-    # 4. 重刷「开始/停止采集」按钮配色（播放器风格，主题切换后自动跟随）
+    # 4. 重刷「开始/暂停采集」按钮配色（播放器风格，主题切换后自动跟随）
     #    按钮带 update_collect_btn 打的 _is_collect_btn 标记才处理
     try:
         from PySide6.QtWidgets import QPushButton as _QPButton
         for btn in widget.findChildren(_QPButton):
             if btn.property('_is_collect_btn'):
-                update_collect_btn(btn, bool(btn.property('_is_collecting')))
+                update_collect_btn(btn, bool(btn.property('_is_collecting')),
+                                   bool(btn.property('_has_data')))
     except Exception:
         pass
 
@@ -4822,16 +4823,17 @@ def set_action_button_width(btn, width=ACTION_BUTTON_WIDTH):
     return btn
 
 
-def update_collect_btn(btn, collecting):
-    """「开始/停止采集」按钮的播放器风格状态刷新。
+def update_collect_btn(btn, collecting, has_data=False):
+    """「开始/暂停采集」按钮的播放器风格状态刷新。
 
     Args:
         btn: 采集按钮（collect_btn / 全屏浮动栏按钮共用）
-        collecting: True=采集中（显示 ⏸ 停止采集，白底）；
-                    False=未采集（显示 ▶ 开始采集，主题色底白字）
+        collecting: True=采集中（显示 ⏸ 暂停采集，白底）；
+                    False=未采集（有数据时显示 ▶ 继续采集，否则 ▶ 开始采集，主题色底白字）
+        has_data: 当前是否已有采集数据（决定暂停后显示「继续采集」还是「开始采集」）
 
     样式颜色取自 core._theme_colors()（当前亮/暗主题）；
-    按钮会打上 `_is_collect_btn`/`_is_collecting` 属性标记，
+    按钮会打上 `_is_collect_btn`/`_is_collecting`/`_has_data` 属性标记，
     apply_module_theme() 主题切换时会自动重刷，无需各模块处理。
     """
     from qfluentwidgets import FluentIcon as _FIF
@@ -4866,13 +4868,18 @@ def update_collect_btn(btn, collecting):
             " color: #dddddd; }"
         )
 
-    btn.setText("停止采集" if collecting else "开始采集")
+    if collecting:
+        label = "暂停采集"
+    else:
+        label = "继续采集" if has_data else "开始采集"
+    btn.setText(label)
     # 图标必须显式给颜色：PrimaryPushButton._drawIcon 会把 FluentIcon 反色
-    # （它假定按钮底色是主题色），直接传 FluentIcon 在「停止采集」的白底上
+    # （它假定按钮底色是主题色），直接传 FluentIcon 在「暂停采集」的白底上
     # 会被画成白色，整个图标看不见。传带颜色的 QIcon 则按原色绘制。
     btn.setIcon(icon.icon(color=QColor(fg)))
     btn.setProperty('_is_collect_btn', True)
     btn.setProperty('_is_collecting', bool(collecting))
+    btn.setProperty('_has_data', bool(has_data))
     btn.setStyleSheet(qss)
 
 
@@ -6976,17 +6983,17 @@ class ChannelPanelMixin:
 
     # ---------------- 采集按钮 / 数据操作 ----------------
     def start_collection(self):
-        """开始数据采集（数据清空与时间基准由内核负责）。"""
+        """开始/继续数据采集（暂停后继续会保留已有数据，清空请用清除数据）。"""
         self.kernel.start_collection()
         self._apply_started_ui()
 
     def stop_collection(self):
-        """停止数据采集。"""
+        """暂停数据采集（保留已采集的数据与时间轴，可继续采集）。"""
         self.kernel.stop_collection()
         self._apply_stopped_ui()
 
     def toggle_collection(self):
-        """合并的开始/停止按钮：按当前采集状态切换。"""
+        """合并的开始/暂停按钮：按当前采集状态切换。"""
         if self._collecting:
             self.stop_collection()
         else:
@@ -7513,11 +7520,12 @@ class ChannelPanelMixin:
             float_btn.setEnabled(enabled)
 
     def _refresh_collect_btn(self):
-        """合并按钮与浮动栏按钮：文案随采集状态切换。"""
-        update_collect_btn(self.collect_btn, self._collecting)
+        """合并按钮与浮动栏按钮：文案随采集状态与是否有数据切换。"""
+        has_data = self._total_points() > 0
+        update_collect_btn(self.collect_btn, self._collecting, has_data)
         float_btn = getattr(self, 'float_collect_btn', None)
         if float_btn is not None:
-            update_collect_btn(float_btn, self._collecting)
+            update_collect_btn(float_btn, self._collecting, has_data)
 
     def _total_points(self):
         return sum(max(len(ch.time_data), len(self.kernel.channel_values(ch)))

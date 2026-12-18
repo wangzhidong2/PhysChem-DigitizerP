@@ -971,6 +971,7 @@ class SensorKernel:
         self.collecting = False
         self.sample_interval_ms = 100
         self._t0_mono = None
+        self._stopped_mono = None   # 暂停时刻（恢复时扣除暂停时长，时间轴连续）
         self._seq = 0
         self._next_channel_id = 1
         self._next_channel_seq = 1
@@ -1370,16 +1371,27 @@ class SensorKernel:
     # ---------------- 采集 ----------------
     def start_collection(self):
         with self._lock:
-            for ch in self.channels:
-                self.clear_channel_data(ch)
-            self._t0_mono = None
-            self._seq = 0
+            has_data = any(len(getattr(ch, 'time_data', ())) > 0
+                           for ch in self.channels)
+            if not has_data:
+                # 空数据时开始采集：清掉残留状态并重置时间基准
+                for ch in self.channels:
+                    self.clear_channel_data(ch)
+                self._t0_mono = None
+                self._seq = 0
+            elif self._t0_mono is not None and self._stopped_mono is not None:
+                # 暂停后继续：保留已有数据，恢复时把时间起点后移暂停时长，
+                # 使新采样无缝接在暂停前的数据后面
+                self._t0_mono += time.monotonic() - self._stopped_mono
+            self._stopped_mono = None
             self.collecting = True
         self._publish(EVENT_COLLECTION_CHANGED, None, {'collecting': True})
         return {'ok': True, 'message': '已开始采集'}
 
     def stop_collection(self):
         with self._lock:
+            if self.collecting:
+                self._stopped_mono = time.monotonic()
             self.collecting = False
         self._publish(EVENT_COLLECTION_CHANGED, None, {'collecting': False})
         return {'ok': True, 'message': '已停止采集'}
@@ -1393,6 +1405,7 @@ class SensorKernel:
             for ch in self.channels:
                 self.clear_channel_data(ch)
             self._t0_mono = None
+            self._stopped_mono = None
             self._seq = 0
         # cleared=True 供 View 区分「清空数据」与普通通道变更，重置数据展示控件
         self._publish(EVENT_CHANNELS_CHANGED, None, {'cleared': True})
