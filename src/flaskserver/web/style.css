@@ -49,8 +49,40 @@
   --scrollbar-thumb: rgba(0, 0, 0, 0.2);
 }
 
+/* 深色令牌：显式 data-theme="dark"（设置页主题模式）与系统深色兜底 */
+:root[data-theme="dark"] {
+  --wallpaper-bg: linear-gradient(165deg, #202329 0%, #191c21 55%, #131519 100%);
+  --wallpaper-glow: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.05), transparent 55%);
+  --window-bg: rgba(32, 32, 36, 0.55);
+  --window-border: rgba(255, 255, 255, 0.1);
+  --window-titlebar-bg: rgba(32, 32, 36, 0.3);
+  --taskbar-bg: rgba(32, 32, 36, 0.85);
+  --taskbar-hover-bg: rgba(255, 255, 255, 0.08);
+  --hover-bg: rgba(255, 255, 255, 0.08);
+  --text-color: #e0e0e0;
+  --text-secondary: #a0a0a8;
+  --icon-bg: rgba(255, 255, 255, 0.08);
+  --icon-fg: #d5d9de;
+  --icon-border: rgba(255, 255, 255, 0.12);
+  --icon-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --icon-label: #d5d9de;
+  --icon-label-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --icon-dot-ring: rgba(19, 21, 25, 0.9);
+  --logo-bg: #d7dae0;
+  --logo-fg: #17191d;
+  --overlay-bg: rgba(8, 9, 11, 0.45);
+  --widget-bg: rgba(32, 32, 36, 0.8);
+  --widget-border: rgba(255, 255, 255, 0.1);
+  --panel-bg: rgba(32, 32, 36, 0.92);
+  --input-bg: rgba(255, 255, 255, 0.08);
+  --input-border: rgba(255, 255, 255, 0.15);
+  --chart-bg: rgba(24, 24, 28, 0.92);
+  --muted: #9aa0a8;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.25);
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]):not([data-theme="light"]) {
     --wallpaper-bg: linear-gradient(165deg, #202329 0%, #191c21 55%, #131519 100%);
     --wallpaper-glow: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.05), transparent 55%);
     --window-bg: rgba(32, 32, 36, 0.55);
@@ -1039,7 +1071,7 @@ body {
   position: fixed;
   left: 8px;
   bottom: calc(var(--taskbar-height) + 8px);
-  width: 380px;
+  width: 420px;
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - var(--taskbar-height) - 24px);
   display: flex;
@@ -1244,6 +1276,191 @@ body {
 
 .panel-hint.err { color: var(--err-color); }
 .panel-hint.ok { color: var(--ok-color); }
+
+/* ---------- WinUI 风格 SettingsCard（参考 WinUIonWeb / WinUI 3） ---------- */
+.settings-group { margin-top: 14px; }
+
+.settings-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  margin-bottom: 4px;
+  background: var(--widget-bg);
+  border: 1px solid var(--widget-border);
+  border-radius: 8px;
+  transition: background 0.15s, border-color 0.15s;
+}
+.settings-card:hover {
+  background: color-mix(in srgb, var(--widget-bg) 80%, var(--hover-bg));
+}
+.settings-card-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.settings-card .sc-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--icon-bg);
+  color: var(--text-color);
+  font-size: 13px;
+  font-weight: 700;
+  border: 1px solid var(--icon-border);
+}
+.settings-card .sc-icon.accent-icon {
+  color: var(--accent-color);
+}
+.sc-text { flex: 1; min-width: 0; }
+.sc-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color);
+  line-height: 1.35;
+}
+.sc-desc {
+  margin-top: 1px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.sc-inline-head { display: flex; align-items: center; gap: 10px; }
+.sc-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 2px;
+}
+.sc-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.about-card { align-items: flex-start; }
+.about-links {
+  display: flex;
+  gap: 12px;
+  margin-top: 5px;
+  font-size: 11px;
+}
+.about-links a { color: var(--accent-color); text-decoration: none; }
+.about-links a:hover { text-decoration: underline; }
+
+/* WinUI SelectorBar / Segmented control */
+.segmented {
+  flex: none;
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text-color) 8%, transparent);
+}
+.segmented button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  padding: 5px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.segmented button:hover { color: var(--text-color); }
+.segmented button.active {
+  background: var(--panel-bg);
+  color: var(--text-color);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+/* WinUI ColorPicker 预设色板 */
+.accent-row { flex: none; display: flex; align-items: center; gap: 6px; }
+.accent-swatches { display: flex; align-items: center; gap: 4px; }
+.accent-swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  outline: none;
+  transition: transform 0.12s ease;
+}
+.accent-swatch:hover { transform: scale(1.12); }
+.accent-swatch.active {
+  border-color: var(--text-color);
+  box-shadow: 0 0 0 2px var(--panel-bg) inset;
+}
+#accent-color {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* WinUI TextBox / ComboBox / NumberBox */
+.win-select,
+.number-box {
+  height: 30px;
+  padding: 0 8px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-color);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: 5px;
+  outline: none;
+}
+.win-select { min-width: 96px; max-width: 180px; cursor: pointer; }
+.win-select:focus,
+.number-box:focus {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 25%, transparent);
+}
+.win-select:disabled { opacity: 0.55; cursor: default; }
+.number-box-wrap {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.number-box { width: 96px; text-align: right; }
+.number-unit { font-size: 11px; color: var(--text-secondary); }
+
+.btn-subtle {
+  height: 30px;
+  padding: 0 12px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-color);
+  background: color-mix(in srgb, var(--text-color) 7%, transparent);
+  border: 1px solid var(--input-border);
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.btn-subtle:hover { background: color-mix(in srgb, var(--text-color) 12%, transparent); }
+.btn-subtle:disabled { opacity: 0.55; cursor: default; }
+.sc-actions .panel-hint { margin-top: 0; }
+
+/* InfoBar 风格的轻提示 */
+.toast {
+  border-left: 3px solid var(--accent-color);
+  border-radius: 8px;
+  font-weight: 500;
+}
 
 /* ---------- 登录页（鉴权开启时，参考路由器管理登录） ---------- */
 #login {

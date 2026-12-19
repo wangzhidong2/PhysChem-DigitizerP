@@ -125,6 +125,30 @@
       <div id="service-info" class="muted">—</div>
     </div>
     <div class="sheet-section">
+      <div class="sheet-section-title">外观</div>
+      <div class="sheet-row">
+        <div class="sheet-row-text">
+          <div class="sheet-row-title">应用主题</div>
+          <div class="sheet-row-desc">亮暗模式，独立于桌面端</div>
+        </div>
+        <div id="m-theme-seg" class="segmented" role="group" aria-label="应用主题">
+          <button type="button" data-theme-mode="light">浅色</button>
+          <button type="button" data-theme-mode="dark">深色</button>
+          <button type="button" data-theme-mode="system">跟随</button>
+        </div>
+      </div>
+      <div class="sheet-row">
+        <div class="sheet-row-text">
+          <div class="sheet-row-title">主题色</div>
+          <div class="sheet-row-desc">按钮与开关强调色</div>
+        </div>
+        <div class="accent-row">
+          <div id="m-accent-swatches" class="accent-swatches" role="group" aria-label="预设主题色"></div>
+          <input id="m-accent-color" type="color" title="自定义主题色" value="#0078d4">
+        </div>
+      </div>
+    </div>
+    <div class="sheet-section">
       <div class="sheet-section-title">访问密钥</div>
       <div class="token-row">
         <input id="token-input" class="input" type="password"
@@ -133,6 +157,10 @@
         <button id="token-save" class="btn primary" type="button">保存</button>
       </div>
       <div class="hint">本机访问免密钥；局域网访问需要密钥，与桌面版网页共用同一密钥</div>
+      <div class="btn-wrap" style="margin-top:8px">
+        <button id="token-regen" class="btn small" type="button">重新生成密钥</button>
+      </div>
+      <div id="token-regen-hint" class="hint"></div>
     </div>
     <div class="sheet-section">
       <div class="sheet-section-title">局域网访问</div>

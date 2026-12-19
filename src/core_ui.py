@@ -206,6 +206,11 @@ _APP_CONFIG_DEFAULT = {
         "DataRecordMaxLines": 2000,
         "FontFamily": EMBEDDED_FONT_FAMILY,
     },
+    "WebDashboard": {
+        "FontFamily": "HarmonyOS Sans SC",
+        "ThemeMode": "system",
+        "AccentColor": "#0078d4",
+    },
     "Window": {
         "Geometry": {},
         "Maximized": True,
@@ -303,6 +308,12 @@ class AppConfig(QConfig):
     # 其字体偏好与操作者本机的桌面设置是两回事。空字符串 = 系统默认。
     webFontFamily = ConfigItem("WebDashboard", "FontFamily",
                                'HarmonyOS Sans SC')
+    # 浏览器仪表盘外观：主题模式（system/light/dark）与强调色，独立于桌面端
+    webThemeMode = OptionsConfigItem(
+        "WebDashboard", "ThemeMode", "system",
+        OptionsValidator(["system", "light", "dark"]),
+    )
+    webAccentColor = ConfigItem("WebDashboard", "AccentColor", "#0078d4")
     # 图表引擎：pyqtgraph（默认，高性能交互）/ matplotlib（静态美观）
     chartEngine = OptionsConfigItem(
         "Chart", "Engine", "pyqtgraph",

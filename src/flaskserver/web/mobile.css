@@ -25,17 +25,33 @@
     system-ui, -apple-system, sans-serif;
 }
 
+/* 深色令牌：显式 data-theme="dark" 与系统深色兜底 */
+:root[data-theme="dark"] {
+  --bg: #16171a;
+  --card: #232428;
+  --subcard: #1d1e22;
+  --border: #363840;
+  --text: #eceff3;
+  --muted: #9aa0a8;
+  --accent-ink: #ffffff;
+  --btn-bg: #2b2c31;
+  --input-bg: #1b1c20;
+  --icon-bg: #2e3035;
+  --green: #4ac26b;
+  --red: #ff6b6b;
+  --shadow: none;
+  --shadow-lg: 0 -8px 30px rgba(0, 0, 0, 0.55);
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) {
     --bg: #16171a;
     --card: #232428;
     --subcard: #1d1e22;
     --border: #363840;
     --text: #eceff3;
     --muted: #9aa0a8;
-    --accent: #2b88d8;
     --accent-ink: #ffffff;
-    --accent-soft: rgba(43, 136, 216, 0.2);
     --btn-bg: #2b2c31;
     --input-bg: #1b1c20;
     --icon-bg: #2e3035;
@@ -596,6 +612,74 @@ select.input {
   align-items: center;
   gap: 10px;
   margin-bottom: 8px;
+}
+
+/* 外观：WinUI 风格分段选择器与色板（参考 WinUIonWeb） */
+.sheet-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+}
+.sheet-row + .sheet-row { border-top: 1px solid var(--border); }
+.sheet-row-text { flex: 1; min-width: 0; }
+.sheet-row-title { font-size: 13px; font-weight: 600; }
+.sheet-row-desc { font-size: 11px; color: var(--muted); margin-top: 1px; }
+.segmented {
+  flex: none;
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.segmented button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.segmented button.active {
+  background: var(--card);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+.accent-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.accent-swatches {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.accent-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+.accent-swatch.active {
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px var(--card) inset;
+}
+#m-accent-color {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
 }
 
 .switch {

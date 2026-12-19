@@ -9,6 +9,10 @@ const POLL_DETAIL_MS = 1000;   // 单窗口数据轮询间隔
 const POLL_OVERVIEW_MS = 3000; // 服务状态 + 模块列表轮询间隔
 const SERIES_LIMIT = 2000;     // 序列降采样点数
 const TOKEN_KEY = 'pcd_token';
+const THEME_CACHE_KEY = 'pcd_theme_mode';
+const ACCENT_CACHE_KEY = 'pcd_accent_color';
+const ACCENT_PRESETS_DEFAULT = ['#0078d4', '#009688', '#107c10', '#ff8c00',
+  '#e81123', '#8764b8', '#607d8b'];
 
 const $ = (id) => document.getElementById(id);
 const desktopEl = $('desktop');
@@ -29,12 +33,19 @@ const authText = $('auth-text');
 const serviceInfoEl = $('service-info');
 const fontSelectEl = $('font-select');
 const fontHintEl = $('font-hint');
+const themeSegmentedEl = $('theme-segmented');
+const accentSwatchesEl = $('accent-swatches');
+const accentInputEl = $('accent-color');
+const tokenRegenBtn = $('token-regen');
+const tokenRegenHintEl = $('token-regen-hint');
+const aboutVersionEl = $('about-version');
 const logSwitchEl = $('log-switch');
 const logStateEl = $('log-state');
 const logLevelEl = $('log-level');
 const logMaxEl = $('log-max');
 const logDownloadEl = $('log-download');
 const logHintEl = $('log-hint');
+const logSizeHintEl = $('log-size-hint');
 const lanSwitchEl = $('lan-switch');
 const lanStateEl = $('lan-state');
 const lanHintEl = $('lan-hint');
@@ -49,6 +60,9 @@ let urlTokenApplied = false;
 let authState = 'unknown';       // 'ok' | 'err' | 'unknown'：最近一次请求的密钥校验结果
 let authScope = 'auth';          // 'loopback' | 'off' | 'auth'：服务端判定的本请求鉴权档位
 let lanBusy = false;             // 局域网切换进行中（服务要重启，期间禁止重复点）
+let webThemeMode = 'system';     // 网页仪表盘主题模式：system | light | dark
+let webAccentColor = '#0078d4';  // 网页仪表盘强调色
+let accentPresets = ACCENT_PRESETS_DEFAULT.slice();
 
 /* ---------- 通用工具 ---------- */
 const ICON_ALIAS = [
@@ -267,6 +281,100 @@ function applyFont(family) {
   try { localStorage.setItem(FONT_CACHE_KEY, family || ''); } catch (e) { /* 忽略 */ }
 }
 
+/* ---------- 网页外观：主题模式 / 强调色（参考 WinUI 3） ---------- */
+function normalizeThemeMode(v) {
+  return (v === 'light' || v === 'dark' || v === 'system') ? v : 'system';
+}
+
+function prefersDark() {
+  return !!(window.matchMedia &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches);
+}
+
+function resolveDarkMode() {
+  return webThemeMode === 'dark' ||
+    (webThemeMode === 'system' && prefersDark());
+}
+
+function shadeHex(color, factor) {
+  const m = /^#([0-9a-f]{6})$/i.exec(String(color || ''));
+  if (!m) return color;
+  const n = parseInt(m[1], 16);
+  const clamp = (x) => Math.max(0, Math.min(255, Math.round(x)));
+  const r = clamp(((n >> 16) & 255) * factor);
+  const g = clamp(((n >> 8) & 255) * factor);
+  const b = clamp((n & 255) * factor);
+  return '#' + [r, g, b].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+function applyAccentColor(color, cache = true) {
+  let c = String(color || '').trim().toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(c)) c = '#0078d4';
+  webAccentColor = c;
+  document.documentElement.style.setProperty('--accent-color', c);
+  document.documentElement.style.setProperty('--accent-hover', shadeHex(c, 0.82));
+  if (cache) {
+    try { localStorage.setItem(ACCENT_CACHE_KEY, c); } catch (e) { /* 忽略 */ }
+  }
+  renderAccentSwatches();
+  if (accentInputEl && String(accentInputEl.value).toLowerCase() !== c) {
+    accentInputEl.value = c;
+  }
+}
+
+function renderAccentSwatches() {
+  if (!accentSwatchesEl) return;
+  const list = accentPresets.length ? accentPresets : ACCENT_PRESETS_DEFAULT;
+  const sig = list.join(',') + '#' + webAccentColor;
+  if (accentSwatchesEl.dataset.sig === sig) return;
+  accentSwatchesEl.dataset.sig = sig;
+  accentSwatchesEl.innerHTML = '';
+  list.forEach((c) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'accent-swatch' +
+      (String(c).toLowerCase() === webAccentColor ? ' active' : '');
+    b.style.background = c;
+    b.dataset.color = c;
+    b.title = c;
+    accentSwatchesEl.appendChild(b);
+  });
+}
+
+function applyThemeMode(mode, cache = true) {
+  webThemeMode = normalizeThemeMode(mode);
+  const dark = resolveDarkMode();
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  if (cache) {
+    try { localStorage.setItem(THEME_CACHE_KEY, webThemeMode); } catch (e) { /* 忽略 */ }
+  }
+  if (themeSegmentedEl) {
+    themeSegmentedEl.querySelectorAll('button[data-theme-mode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.themeMode === webThemeMode);
+    });
+  }
+  if (cache) refreshThemeArtifacts();
+}
+
+function refreshThemeArtifacts() {
+  windows.forEach((w) => {
+    if (w.chart && w._lastDraw) {
+      drawChart(w, w._lastDraw.points, w._lastDraw.xLabel, w._lastDraw.yLabel,
+        w._lastDraw.channels);
+    }
+  });
+  const theme = resolveDarkMode() ? 'dark' : 'light';
+  document.querySelectorAll('img.icon-svg[data-module-key]').forEach((img) => {
+    img.src = `/api/modules/${encodeURIComponent(img.dataset.moduleKey)}/icon.svg?theme=${theme}`;
+  });
+}
+
+/* 先用本地缓存的主题/强调色渲染，避免首屏闪烁（服务端值随后回填） */
+try {
+  applyThemeMode(localStorage.getItem(THEME_CACHE_KEY) || 'system', false);
+  applyAccentColor(localStorage.getItem(ACCENT_CACHE_KEY) || '#0078d4', false);
+} catch (e) { /* 忽略 */ }
+
 /* 先用缓存字体渲染，避免字体闪变 */
 try { applyFont(localStorage.getItem(FONT_CACHE_KEY) || ''); } catch (e) { /* 忽略 */ }
 
@@ -298,6 +406,11 @@ async function refreshWebSettings() {
     fontSelectEl.disabled = false;
   }
   applyFont(d.font || '');
+  if (Array.isArray(d.accent_presets) && d.accent_presets.length) {
+    accentPresets = d.accent_presets.slice();
+  }
+  if (d.theme_mode) applyThemeMode(d.theme_mode);
+  if (d.accent_color) applyAccentColor(d.accent_color);
   if (fontHintEl) {
     fontHintEl.textContent = d.font_embedded
       ? `内嵌字体 ${d.font_name} 由服务端提供，手机等未安装该字体的设备也能正常显示`
@@ -305,6 +418,65 @@ async function refreshWebSettings() {
   }
   // 局域网访问：同步服务端真实状态（每次刷新都回读，桌面端改了也能跟上）
   syncLanUI(d);
+}
+
+/** 主题模式选择：立即生效并同步到服务端（实体卡片主题偏好） */
+async function onThemeModePick(mode) {
+  const next = normalizeThemeMode(mode);
+  if (next === webThemeMode) return;
+  applyThemeMode(next);
+  try {
+    await api('/api/settings/web', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme_mode: next }),
+    });
+    toast('应用主题已切换');
+  } catch (e) {
+    toast('主题保存失败：' + e.message);
+  }
+}
+
+/** 强调色选择：立即生效并同步到服务端 */
+async function onAccentPick(color) {
+  const next = String(color || '').trim().toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(next)) return;
+  applyAccentColor(next);
+  try {
+    const d = await api('/api/settings/web', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accent_color: next }),
+    });
+    if (d.accent_color) applyAccentColor(d.accent_color);
+    toast('主题色已更新');
+  } catch (e) {
+    toast('主题色保存失败：' + e.message);
+  }
+}
+
+/** 重新生成局域网访问密钥（旧密钥立即失效；本机访问不受影响） */
+async function onRegenerateToken() {
+  if (!window.confirm('确认重新生成局域网访问密钥？\n旧密钥会立即失效，已连接的局域网设备需要输入新密钥（本机访问不受影响）。')) {
+    return;
+  }
+  if (tokenRegenBtn) tokenRegenBtn.disabled = true;
+  try {
+    const d = await api('/api/token/regenerate', { method: 'POST' });
+    if (d.token) {
+      setToken(d.token);
+      tokenInput.value = d.token;
+      if (authScope === 'auth') putTokenInUrl(d.token);
+      updateAuthUI();
+      setTokenHint('已生成并保存新密钥 ' + maskToken(d.token) + '，旧密钥已失效', 'ok');
+      if (tokenRegenHintEl) tokenRegenHintEl.textContent = '新密钥已填入上方输入框';
+      toast('局域网访问密钥已重新生成');
+    }
+  } catch (e) {
+    toast('重新生成密钥失败：' + e.message);
+  } finally {
+    if (tokenRegenBtn) tokenRegenBtn.disabled = false;
+  }
 }
 
 /** 把服务端返回的局域网状态渲染到开关与提示 */
@@ -416,10 +588,12 @@ async function refreshLogSettings() {
   if (logMaxEl) logMaxEl.disabled = !detailOn;
   if (logDownloadEl) logDownloadEl.disabled = !d.log_exists;
   if (logHintEl) {
-    const size = d.log_size ? `（${(d.log_size / 1024).toFixed(1)} KB）` : '';
-    logHintEl.textContent = d.log_exists
-      ? `开关控制是否写入 logs.json${size}；控制台始终显示运行日志`
-      : '暂无 logs.json：开启日志并产生记录后即可下载';
+    logHintEl.textContent = '控制台始终显示运行日志；开启后同时写入 logs.json';
+  }
+  if (logSizeHintEl) {
+    logSizeHintEl.textContent = d.log_exists
+      ? `当前文件 ${(d.log_size / 1024).toFixed(1)} KB`
+      : '暂无 logs.json';
   }
 }
 
@@ -503,6 +677,7 @@ async function refreshHealth() {
       `运行 ${Math.round(d.uptime_s || 0)} 秒 · 模块 ${d.modules_n} 个 · `
       + `局域网访问${d.lan_access ? '开启' : '关闭'}`
       + (scopeText ? ` · ${scopeText}` : '');
+    if (aboutVersionEl && d.app_version) aboutVersionEl.textContent = d.app_version;
   } catch (e) {
     healthDot.className = 'dot err';
     healthText.textContent = '未连接';
@@ -1829,7 +2004,7 @@ async function sendCommand(w, action, params, btn) {
 
 /* ---------- ECharts 曲线（滚动窗口，自适应大小与暗色） ---------- */
 function themeDark() {
-  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  return resolveDarkMode();
 }
 
 function getChart(w) {
@@ -2082,6 +2257,24 @@ function bindEvents() {
   });
   // 外观：字体下拉框（切换即写服务端）
   if (fontSelectEl) fontSelectEl.addEventListener('change', onFontChange);
+  // 外观：主题模式（Segmented）与强调色（预设色板 + 取色器）
+  if (themeSegmentedEl) {
+    themeSegmentedEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-theme-mode]');
+      if (btn) onThemeModePick(btn.dataset.themeMode);
+    });
+  }
+  if (accentSwatchesEl) {
+    accentSwatchesEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('button.accent-swatch');
+      if (btn) onAccentPick(btn.dataset.color);
+    });
+  }
+  if (accentInputEl) {
+    accentInputEl.addEventListener('change', () => onAccentPick(accentInputEl.value));
+  }
+  // 数据接口：重新生成局域网访问密钥
+  if (tokenRegenBtn) tokenRegenBtn.addEventListener('click', onRegenerateToken);
   // 运行日志：开关 / 详细度 / 最大条数 / 下载
   if (logSwitchEl) logSwitchEl.addEventListener('change', () => onLogChange('switch'));
   if (logLevelEl) logLevelEl.addEventListener('change', () => onLogChange('level'));
@@ -2108,19 +2301,11 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closePanel();
   });
-  // 系统主题切换时重绘曲线 + 更换模块图标（深/浅两套 SVG）
+  // 系统主题切换时重绘曲线 + 更换模块图标（仅「跟随系统」模式响应）
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
   const onTheme = () => {
-    windows.forEach((w) => {
-      if (w.chart && w._lastDraw) {
-        drawChart(w, w._lastDraw.points, w._lastDraw.xLabel, w._lastDraw.yLabel,
-          w._lastDraw.channels);
-      }
-    });
-    const theme = themeDark() ? 'dark' : 'light';
-    document.querySelectorAll('img.icon-svg[data-module-key]').forEach((img) => {
-      img.src = `/api/modules/${encodeURIComponent(img.dataset.moduleKey)}/icon.svg?theme=${theme}`;
-    });
+    if (webThemeMode !== 'system') return;
+    applyThemeMode('system');
   };
   if (mq.addEventListener) mq.addEventListener('change', onTheme);
   window.addEventListener('resize', () => {
