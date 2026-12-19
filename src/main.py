@@ -32,6 +32,16 @@ if len(sys.argv) > 1 and sys.argv[1].lower() == 'headless':
     import headless
     sys.exit(headless.main())
 
+# MCP 服务分流：同样在 Qt 导入之前判断
+#   python src/main.py mcp
+#   ./PhysChem-DigitizerP mcp        （打包版）
+if len(sys.argv) > 1 and sys.argv[1].lower() == 'mcp':
+    _base = os.path.dirname(os.path.abspath(__file__))
+    if _base not in sys.path:
+        sys.path.insert(0, _base)
+    from flaskserver import mcp_server
+    sys.exit(mcp_server.main())
+
 # 组件库加载引导：优先用 src/ 内嵌副本（src/qfluentwidgets 等），
 # 内嵌目录缺失时自动回退到 pip 已安装的同名库。必须在 qfluentwidgets
 # 之前导入，见 _vendor_boot.py 头部说明。
