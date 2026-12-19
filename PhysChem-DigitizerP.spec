@@ -186,6 +186,9 @@ datas = (
     # 主页「操作说明」弹窗读取的 Markdown 说明书：
     # main.ManualDialog._manual_path() 打包后按 _MEIPASS/docs/user-manual.md 查找
     + [(os.path.join(ROOT, 'docs', 'user-manual.md'), 'docs')]
+    # 版本号来源：flaskserver._app_version() 在打包后读取 _internal/main.py
+    # 的 APP_VERSION（开发运行时直接读源码），漏收会导致网页「关于」版本为空
+    + [(os.path.join(SRC, 'main.py'), '.')]
     # GL / EGL 兜底库（仅 Linux 且构建机确实有这些库时才有内容）
     + gl_fallback_datas
 )
