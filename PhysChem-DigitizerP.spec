@@ -52,7 +52,7 @@ import shutil
 import sys
 import sysconfig
 import tempfile
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 # 项目根 = spec 所在目录（SPECPATH 由 PyInstaller 注入）。
 # 全程用绝对路径，这样在任何目录执行 `pyinstaller .../PhysChem-DigitizerP.spec`
@@ -210,7 +210,7 @@ a = Analysis(
         # 串口枚举：core.py 在 try 里 `import serial.tools.list_ports`，
         # pyserial 未安装时只是降级为模拟器模式
         'serial.tools.list_ports',
-    ],
+    ] + collect_submodules('mcp'),   # MCP 服务（包装版 `PhysChem-DigitizerP mcp`）
     hookspath=[],
     runtime_hooks=[],
     excludes=[],

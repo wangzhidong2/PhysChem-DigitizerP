@@ -53,7 +53,11 @@ tar -xzf PhysChem-DigitizerP-*-linux-x86_64.tar.gz
 cd PhysChem-DigitizerP-*/
 ./PhysChem-DigitizerP           # 启动 GUI
 ./PhysChem-DigitizerP headless  # 无界面模式：只起内核 + 浏览器仪表盘
+./PhysChem-DigitizerP mcp       # MCP 服务（stdio；设 PCD_MCP_TRANSPORT=streamable-http 可走 HTTP）
 ```
+
+> 系统缺 `libEGL.so.1` 且装不了系统包时，把上面命令里的 `./PhysChem-DigitizerP`
+> 换成 `./run-linux.sh`（同样支持 `headless` / `mcp` 参数）。
 
 **第一步：先用系统包补图形库（推荐）**。GUI 走 Qt 的图形栈，干净系统上装一个包最稳：
 
@@ -75,9 +79,11 @@ sudo dnf install mesa-libEGL    # Fedora / RHEL / CentOS
 | 服务器 / 无显示器 | `./PhysChem-DigitizerP headless`（零额外依赖），或 `QT_QPA_PLATFORM=offscreen ./PhysChem-DigitizerP` 做冒烟测试 |
 | 容器 / 无 FUSE | 本包是目录包不是 AppImage，没有挂载问题，直接跑 |
 
-**包内已自带**（不用装）：PySide6/Qt 运行库、libX11、libxcb 全家（含 cursor / icccm /
-image / keysyms / xkb）、libxkbcommon(+x11)、libdbus、libfontconfig、libfreetype、
-Python 解释器（libpython3.12）。
+**包内已自带**（不用装）：PySide6/Qt 运行库、numpy、pyserial、matplotlib、pyqtgraph、
+flask、MCP 服务及其全部依赖（mcp / typer / pydantic / uvicorn / starlette / httpx 等）、
+内嵌组件库与字体、libX11、libxcb 全家（含 cursor / icccm / image / keysyms / xkb）、
+libxkbcommon(+x11)、libdbus、libfontconfig、libfreetype、GL/EGL 兜底库、
+Python 解释器（libpython3.14）。
 
 **仍需宿主提供**：`libEGL.so.1`（**优先用系统包 `libegl1`**，装不了再用 `run-linux.sh` 兜底）、
 mesa 的 GL 实现（`libEGL_mesa.so.0` + dri 驱动，桌面系统一般自带）、基础 `libc` / `libxcb`。
