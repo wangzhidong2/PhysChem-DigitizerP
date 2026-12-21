@@ -1,7 +1,7 @@
 # PhysChem-DigitizerP
 
 ## 基于 Arduino/ESP32与Python开发的低成本理化实验数字化采集系统
-![Screenshot_20260901_222222.jpg](https://gitcode.com/wangzhidong2/PhysChem-DigitizerP/blob/main/docs/images/icon.svg)
+![logo](https://gitcode.com/wangzhidong2/PhysChem-DigitizerP/blob/main/docs/images/icon.svg)
 
 ## **项目logo**
 [![AtomGitStars](https://www.gitcode.com/wangzhidong2/PhysChem-DigitizerP/star/new_badge.svg)](https://www.gitcode.com/wangzhidong2/PhysChem-DigitizerP/)
@@ -15,8 +15,7 @@
 [![点击加入 QQ 交流群（群号 594232082）](docs/images/qq-group-badge.svg)](https://qun.qq.com/universal-share/share?ac=1&authKey=W3UYA8Yg0FZSETkgFNg0Hb7fBObSX5wzeBhEayqdJKZ%2BiJsoaIWEMKOppOefA6ZX&busi_data=eyJncm91cENvZGUiOiI1OTQyMzIwODIiLCJ0b2tlbiI6IjJBdDRTNFJ2YWE5cVUzMzhKL0dWSWR4b3EvaUt5NFhzVkcvTGJtTHNmSk5yMzN2STJFZ0dhSnM0blJmUUhJbmciLCJ1aW4iOiIzOTYxMzEzNDg1In0%3D&data=iFx39SO9DQYYORram8aG2Wubsu19mSpAmh7VnrlW_3MAEub8JdWcw2Qkgoiz39TbPspTQaNdf13fL0Sd6lPM2w&svctype=4&tempid=h5_group_info)
 ## [操作手册用户版](./docs/user-manual.md)
 
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/a2d425a3-0c3e-4974-994a-28496f1616df/image.png 'image.png')
-
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/1cf2ed05-be14-41de-9122-30cc561ef80c/image.png 'image.png')
 >## 1.写在前面
 >雷军：“一个小时后，动手能力强的MIUI负责人洪锋便做好一台净化器——他仅在家中的电风扇里面挂了三层过滤网。”
 
@@ -34,7 +33,7 @@
 - **现代化界面**：`PySide6 `+`Fluent-widgets`库图形界面，UI美观，尽可能的复刻`fluent design`；**字体可换**（内嵌 MiSans，也可从系统字体里任选，见 6.9）
 - **数据接口**：可选插件把数据开放给 **AI Agent**（REST / MCP）与**浏览器仪表盘**，手机也能看（见 6.10）；Agent 接入步骤见 6.11
 
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/757b48b2-9539-4e2a-b29d-904b8ad67277/image.png 'image.png')
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/26618cb0-ffef-4f06-b830-53b48471e8a2/image.png 'image.png')
 ## 3.快速上手上位机
 ### 3.1.使用预打包文件（无需配置环境）
 #### 3.1.1.在 releases 页面下载打包好的程序
@@ -517,7 +516,7 @@ python ./src/main.py
 界面默认使用**内嵌的 MiSans 字体**（./src/assets/fonts/MiSans-Regular.ttf，小米出品，免费商用）。字体会随程序一起分发并在启动时注册进 Qt，所以**换电脑、换系统都不依赖本机装过该字体**，显示效果始终一致。
 
 想换字体：进入 **设置 → 外观 → 应用字体 → 「选择…」**，会打开一个仿 Word 的字体选择器——列出系统里**已安装的全部字体**（Qt 直接给出中文名，如微软雅黑／宋体／楷体／隶书），每条用**该字体自身的字形**渲染，支持搜索与实时预览。选中即生效，无需重启，并写入 `app_config.json` 的 `General.FontFamily` 下次沿用。
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/f5188488-b8ca-4ac2-a398-33310a63c837/image.png 'image.png')
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/89ad74e4-455a-4c1e-9705-e425c5e06373/image.png 'image.png')
 > - 除 MiSans 外还内嵌了 **HarmonyOS Sans SC**（华为，含许可证），在字体选择器里带「（内嵌）」标记，属于"任何机器上都有"的稳妥选择。
 >   ⚠️ 注意必须用 **SC** 版本：`HarmonyOS_Sans/` 目录下的 `HarmonyOS_Sans_Regular.ttf` 是纯拉丁面（仅 874 个码位、不含任何汉字），拿它当中文字体会整片回退到系统字体。
 > - **数据记录区与原始数据读数固定使用等宽字体**（Cascadia Code），不随此项切换——等宽才能保证数字对齐。
@@ -912,15 +911,16 @@ python ./src/test_serial.py
 
 ## 10.软件界面
 
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/05928b47-cb1b-4590-9675-a88ef8d097d5/image.png 'image.png')  主页
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/69b43cf0-a0de-413f-9ef5-cc8d89a0dc91/image.png 'image.png') ph
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/cd961db4-69ad-4a86-91b8-7c1bf6d550c6/image.png 'image.png') 力
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/536e3d5c-b904-4cd3-a0c0-001c3e635cc5/image.png 'image.png')
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/3e00825c-91b8-4bd9-886e-906789cb35e9/image.png 'image.png')主页
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/c254bb69-be5c-4167-b98f-1f3c27dfa85d/image.png 'image.png')ph
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/25165930-2084-4f4f-b73e-f8927aa9a410/image.png 'image.png')力
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/fc6b5872-f28c-4f32-b4c5-700a30463124/image.png 'image.png')
 电压
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/97d87d7d-ab8a-44ba-960a-87556c20454a/image.png 'image.png') 电流
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/6298a83d-4c05-43bc-9ec9-ec97bf0c0469/image.png 'image.png') 距离
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/c18e0bc1-a84f-43b3-baf0-523489428314/image.png 'image.png') 速度
-![image.png](https://raw.gitcode.com/user-images/assets/9825261/7fd80ac5-4dc9-4178-b63c-ef26f21cb7a7/image.png 'image.png')设置
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/ceee41f9-84b2-46df-86cb-96f9658dd43c/image.png 'image.png')温度
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/0ae1ace0-cf9e-4ece-9617-b2946c6574c0/image.png 'image.png')电流
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/372716a9-0582-4b76-8af1-e1ad2539b970/image.png 'image.png')距离
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/58aaf2e2-a365-4d97-b673-1bd0c73d7929/image.png 'image.png')速度
+![image.png](https://raw.gitcode.com/user-images/assets/9825261/f5435d7c-54cc-4759-a0fe-bb541f72c588/image.png 'image.png')设置
 ## 许可证
 
 本项目采用 `GNU General Public License v3.0 `- 详见 [LICENSE](LICENSE) 文件
