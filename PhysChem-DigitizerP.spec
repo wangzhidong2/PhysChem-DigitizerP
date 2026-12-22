@@ -27,8 +27,8 @@
       main.module_icon_path() 按「模块文件同级 assets/」取用，漏收则界面回退
       成文字图标（功能不受影响，但外观降级）；
     · 不收 .ino 固件、README.md、vendor-docs/（商家资料，会把包体撑大）。
-- flaskserver 插件同理整目录手动收集，含 web/ 静态资源（index.html、app.js、
-  style.css、echarts.min.js）——漏了仪表盘能开但图表空白。
+- flaskserver 插件同理整目录手动收集，含 web/ 静态资源（index.html、assets/、
+  mobile.html、mobile.js、echarts.min.js 等）——漏了仪表盘能开但页面/图表空白。
 - 窗口图标 src/assets/images/、内嵌字体 src/assets/fonts/ 均按 `__file__`
   相对路径查找，整目录打包（新增资源无需再改 spec）。
 - 内嵌组件库 qfluentwidgets / qframelesswindow / darkdetect 三个包：

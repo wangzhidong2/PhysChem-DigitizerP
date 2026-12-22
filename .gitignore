@@ -46,6 +46,9 @@ __pycache__/
 .venv/
 venv/
 
+# 前端构建依赖（webui/）
+node_modules/
+
 # PyInstaller 打包产物
 build/
 dist/
