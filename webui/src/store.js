@@ -10,7 +10,7 @@ const POLL_DETAIL_MS = 1000
 const POLL_OVERVIEW_MS = 3000
 const SERIES_LIMIT = 2000
 
-export const APP_VERSION = '2.1.0'
+export const APP_VERSION = '2.1.5'
 const THEME_KEY = 'pcd_theme'
 
 export const ACTION_LABEL = {

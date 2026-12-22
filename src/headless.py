@@ -15,6 +15,7 @@ core_ui，因此在没有图形界面的服务器、Docker、树莓派上也能�
 运行（工作目录必须是项目根，见 AGENTS.md）：::
 
     python src/headless.py
+    python src/headless.py mcp      # 无头版 MCP 服务（stdio / streamable-http）
 
 然后浏览器访问 http://127.0.0.1:8765 （或局域网地址）。
 
@@ -49,6 +50,11 @@ import threading
 _SRC = os.path.dirname(os.path.abspath(__file__))
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
+
+# MCP 服务分流（无头包里同样可用）：python src/headless.py mcp
+if len(sys.argv) > 1 and sys.argv[1].lower() == 'mcp':
+    from flaskserver import mcp_server
+    sys.exit(mcp_server.main())
 
 
 HELP_TEXT = (

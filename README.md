@@ -44,8 +44,12 @@
 ![image.png](https://raw.gitcode.com/user-images/assets/9825261/3c8e2021-48eb-4ce6-8a39-dc7cb063d59f/image.png 'image.png')
 #### 3.1.3.Linux 预打包版（tar.gz）运行指引
 
-Linux 发行包是 onedir 绿色目录包：`PhysChem-DigitizerP-<版本>-linux-x86_64.tar.gz`，
-解压即用，**不需要 Python**。
+Linux 发行包是 onedir 绿色目录包，解压即用，**不需要 Python**。提供两个包：
+
+- **有头版**（含 GUI，也带 `headless` / `mcp` 子命令）：
+  `PhysChem-DigitizerP-<版本>-linux-x86_64.tar.gz`
+- **无头版**（不含 PySide6/Qt，只带内核 + HTTP 数据接口 + 浏览器仪表盘 + MCP）：
+  `PhysChem-DigitizerP-<版本>-headless-linux-x86_64.tar.gz`
 
 ```bash
 tar -xzf PhysChem-DigitizerP-*-linux-x86_64.tar.gz
@@ -57,6 +61,15 @@ cd PhysChem-DigitizerP-*/
 
 > 系统缺 `libEGL.so.1` 且装不了系统包时，把上面命令里的 `./PhysChem-DigitizerP`
 > 换成 `./run-linux.sh`（同样支持 `headless` / `mcp` 参数）。
+
+无头版（不需要 Qt 与图形库，包体更小）：
+
+```bash
+tar -xzf PhysChem-DigitizerP-*-headless-linux-x86_64.tar.gz
+cd PhysChem-DigitizerP-*-headless-linux-x86_64/
+./PhysChem-DigitizerP-headless       # 启动无头服务并自动打开浏览器
+./PhysChem-DigitizerP-headless mcp   # MCP 服务（stdio；设 PCD_MCP_TRANSPORT=streamable-http 可走 HTTP）
+```
 
 **第一步：先用系统包补图形库（推荐）**。GUI 走 Qt 的图形栈，干净系统上装一个包最稳：
 
@@ -223,7 +236,8 @@ uv run ./src/main.py   # 启动主程序（自动使用项目环境，无需手�
 
 ```bash
 uv sync                       # 确保 dev 组（PyInstaller）已装
-uv run pyinstaller --noconfirm PhysChem-DigitizerP.spec
+uv run pyinstaller --noconfirm PhysChem-DigitizerP.spec            # 有头版（GUI）
+uv run pyinstaller --noconfirm PhysChem-DigitizerP-headless.spec  # 无头版（不含 Qt）
 ```
 
 - **`uv` 与 `pip` 可以共存**：不想用 uv 时，`pip install -r requirements.txt` 的老流程完全不受影响（`requirements.txt` 会继续保留）。
@@ -348,7 +362,8 @@ PhysChem-DigitizerP/
 ├── LICENSE                     # GPL-3.0 许可证
 ├── requirements.txt            # 依赖清单（pip install -r requirements.txt）
 ├── pyproject.toml              # PEP 621 依赖清单 + uv 配置（uv sync / uv run；首次 uv sync 会生成 uv.lock）
-├── PhysChem-DigitizerP.spec    # PyInstaller 打包配置（入口指向 src/main.py）
+├── PhysChem-DigitizerP.spec    # PyInstaller 打包配置（有头版，入口 src/main.py）
+├── PhysChem-DigitizerP-headless.spec  # PyInstaller 打包配置（无头版，入口 src/headless.py）
 ├── .venv/                      # 虚拟环境（可选，.gitignore；创建方法见 3.2.2）
 ├── webui/                      # 浏览器仪表盘前端源码（Vue 3 + WinUIonWeb，npm run build → src/flaskserver/web）
 ├── docs/                       # 文档与文档图片（含操作手册、设计文档、README 截图）
