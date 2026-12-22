@@ -51,7 +51,7 @@ Linux 发行包是 onedir 绿色目录包：`PhysChem-DigitizerP-<版本>-linux-
 tar -xzf PhysChem-DigitizerP-*-linux-x86_64.tar.gz
 cd PhysChem-DigitizerP-*/
 ./PhysChem-DigitizerP           # 启动 GUI
-./PhysChem-DigitizerP headless  # 无界面模式：只起内核 + 浏览器仪表盘
+./PhysChem-DigitizerP headless  # 无界面模式：起内核 + 浏览器仪表盘（自动打开浏览器）
 ./PhysChem-DigitizerP mcp       # MCP 服务（stdio；设 PCD_MCP_TRANSPORT=streamable-http 可走 HTTP）
 ```
 
@@ -546,7 +546,11 @@ python src/start.py gui       # 同理直接进 GUI
 
 > `start.py` 是零第三方依赖的启动器，用它拉起 GUI 或无头时用**独立子进程**，两套 import（Qt / Flask）互不污染。直接双击 `start.py` 也能用。
 
-启动后浏览器打开 `http://127.0.0.1:8765`，界面与桌面端的网页仪表盘完全一致（实时曲线、模块控制、连接管理、参数卡）。MCP 仍可接：`PCD_BACKEND=http PCD_API_BASE=http://127.0.0.1:8765` 指向本服务即可，Agent 与浏览器操作的是同一份内核状态。
+启动后浏览器打开 `http://127.0.0.1:8765`，界面与桌面端的网页仪表盘完全一致（实时曲线、模块控制、连接管理、参数卡）。
+
+**自动打开浏览器**：启动成功后会自动用系统默认浏览器打开仪表盘（Windows / macOS 及带图形桌面的 Linux；`CI` 环境、无桌面的 Linux、监听非回环地址时默认不弹）。可用 `PCD_OPEN_BROWSER=1` 强制打开 / `PCD_OPEN_BROWSER=0` 关闭；非交互子进程（如 `start.py` 拉起）同样生效。
+
+MCP 仍可接：`PCD_BACKEND=http PCD_API_BASE=http://127.0.0.1:8765` 指向本服务即可，Agent 与浏览器操作的是同一份内核状态。
 
 **终端交互命令**：在终端直接敲命令即可（stdin 是终端时自动启用，`PCD_INTERACTIVE=1/0` 可强制开/关）：
 
@@ -576,6 +580,7 @@ help / quit                        帮助 / 退出
 | `PCD_SENSORS_DIR` | `src/sensors` | 传感器目录 |
 | `PCD_LOG` | `0` | 设为 `1` 打开内核详细日志 |
 | `PCD_INTERACTIVE` | 自动 | 强制交互命令控制台：`1` 开 / `0` 关；缺省按 stdin 是否终端判断 |
+| `PCD_OPEN_BROWSER` | 自动 | 启动后是否自动打开浏览器：`1` 开 / `0` 关；缺省本机回环监听、有桌面且非 CI 时自动打开 |
 
 局域网示例（控制台会打印局域网地址与密钥）：
 

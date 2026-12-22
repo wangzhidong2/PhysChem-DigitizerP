@@ -37,6 +37,7 @@ core_ui，因此在没有图形界面的服务器、Docker、树莓派上也能�
     PCD_SENSORS_DIR     传感器目录，默认 src/sensors
     PCD_LOG             设为 1 打开内核日志
     PCD_INTERACTIVE     1 强制启用交互命令 / 0 强制纯服务；缺省按 stdin 是否终端判断
+    PCD_OPEN_BROWSER    启动后自动打开浏览器：1 开 / 0 关；缺省本机监听且非 CI 时自动
 """
 
 import os
@@ -305,6 +306,55 @@ def _interactive_loop(ctx):
             break
 
 
+def _is_ci():
+    """CI 环境（不自动弹浏览器）。"""
+    v = os.environ.get('CI', '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _has_desktop_for_browser():
+    """当前会话是否有可用的桌面浏览器环境。
+
+    Linux 无 DISPLAY / WAYLAND_DISPLAY / BROWSER 时（服务器、Docker、SSH 无 X11）
+    不自动打开，避免 webbrowser 回退到 lynx/w3m 等终端浏览器卡住进程。
+    """
+    if sys.platform.startswith('linux'):
+        return bool(os.environ.get('DISPLAY')
+                    or os.environ.get('WAYLAND_DISPLAY')
+                    or os.environ.get('BROWSER'))
+    return True
+
+
+def _should_open_browser(host):
+    """是否在启动成功后自动打开仪表盘。
+
+    优先级：PCD_OPEN_BROWSER 显式指定 > 自动判断（非 CI、本机回环监听、有桌面）。
+    """
+    forced = _env_tri('PCD_OPEN_BROWSER')
+    if forced is not None:
+        return forced
+    if _is_ci():
+        return False
+    if host not in ('127.0.0.1', 'localhost', '::1'):
+        return False
+    return _has_desktop_for_browser()
+
+
+def _open_dashboard_browser(port):
+    """用系统默认浏览器打开仪表盘（失败只提示，不影响服务）。"""
+    url = 'http://127.0.0.1:%d' % port
+    try:
+        import webbrowser
+        opened = webbrowser.open(url)
+    except Exception as e:
+        print('[headless] 自动打开浏览器失败：%s（请手动访问 %s）' % (e, url))
+        return
+    if opened:
+        print('[headless] 已在浏览器打开：%s' % url)
+    else:
+        print('[headless] 未找到可用浏览器，请手动访问：%s' % url)
+
+
 def _print_startup(ctl, base_token):
     """打印启动信息（含密钥）。"""
     ip = ctl.server_mod.lan_ip()
@@ -360,6 +410,12 @@ def main():
         sys.stderr.write('[headless] 启动失败：%s\n' % msg)
         return 4
     _print_startup(ctl, base_token)
+
+    if _should_open_browser(host):
+        # 稍等片刻，确保启动信息先打印、端口就绪后再拉起浏览器
+        timer = threading.Timer(0.4, _open_dashboard_browser, args=(port,))
+        timer.daemon = True
+        timer.start()
 
     ctx = {'ctl': ctl, 'registry': registry, 'port': port}
     interactive = _env_tri('PCD_INTERACTIVE')
