@@ -89,10 +89,11 @@ PhysChem-DigitizerP/
     └── flaskserver/                  ← 插件目录（整个删掉 → 程序毫无影响）
         ├── __init__.py               ← 识别区 + available() + Plugin 类（生命周期）
         ├── server.py                 ← Flask app、路由、token 校验、静态托管、后台线程
-        ├── web/                      ← 前端（独立文件，不嵌 Python 字符串）
+        ├── web/                      ← 前端构建产物（源码见仓库根 webui/，由 Vite 生成）
         │   ├── index.html
-        │   ├── app.js
-        │   └── style.css
+        │   ├── assets/
+        │   ├── mobile.html
+        │   └── mobile.js
         └── README.md                 ← 插件使用说明（装 flask / 端点清单 / 示例）
 ```
 

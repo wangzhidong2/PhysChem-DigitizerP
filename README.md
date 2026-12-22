@@ -350,6 +350,7 @@ PhysChem-DigitizerP/
 ├── pyproject.toml              # PEP 621 依赖清单 + uv 配置（uv sync / uv run；首次 uv sync 会生成 uv.lock）
 ├── PhysChem-DigitizerP.spec    # PyInstaller 打包配置（入口指向 src/main.py）
 ├── .venv/                      # 虚拟环境（可选，.gitignore；创建方法见 3.2.2）
+├── webui/                      # 浏览器仪表盘前端源码（Vue 3 + WinUIonWeb，npm run build → src/flaskserver/web）
 ├── docs/                       # 文档与文档图片（含操作手册、设计文档、README 截图）
 │   └── images/                 # 文档图片
 └── src/                        # 源码目录：主程序只从这里加载，运行时配置也在本目录生成
@@ -386,10 +387,13 @@ PhysChem-DigitizerP/
     │   ├── server.py           # Flask 路由：REST API + 来源级鉴权 + 字体托管 + 静态仪表盘
     │   ├── mcp_server.py       # MCP stdio 代理（供 AI Agent 调用，需单独装 mcp）
     │   ├── README.md           # 插件接口文档（端点一览 / curl 示例 / MCP 配置）
-    │   └── web/                # 仪表盘前端（零构建、零 CDN，离线可用）
-    │       ├── index.html      # 桌面式界面骨架
-    │       ├── style.css       # 样式（字体由 --app-font 变量驱动）
-    │       ├── app.js          # 前端逻辑（窗口/任务栏/密钥/字体设置）
+    │   └── web/                # 仪表盘前端（由 webui/ 构建生成，零 CDN，离线可用）
+    │       ├── index.html      # 桌面版入口（Vue 3 + WinUIonWeb）
+    │       ├── assets/         # 构建产物（JS / CSS）
+    │       ├── icon.svg        # 仪表盘图标
+    │       ├── mobile.html     # 移动版入口（按 UA 自动分流）
+    │       ├── mobile.css
+    │       ├── mobile.js
     │       └── echarts.min.js  # 图表库（本地内置，不联网）
     └── sensors/                # 下位机固件 + 上位机 .py 同一传感器目录
         ├── README.md               # 各传感器固件与模块总览
