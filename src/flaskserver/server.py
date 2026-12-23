@@ -659,9 +659,15 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
                         break
                     if event is None:
                         break
-                    if getattr(event, 'kind', '') not in sample_kinds:
+                    kind = getattr(event, 'kind', '')
+                    if kind not in sample_kinds:
                         continue
                     if getattr(event, 'channel_id', None) != cid:
+                        continue
+                    # preview 只用于补足未落盘/暂停时的实时值；
+                    # 采集进行中同一行随后会发 recorded，跳过 preview 避免重复点。
+                    if (kind == 'sample_preview'
+                            and getattr(kernel, 'collecting', False)):
                         continue
                     data = dict(getattr(event, 'data', None) or {})
                     payload = {
@@ -688,9 +694,12 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
                         yield json.dumps(payload, ensure_ascii=False) + '\n'
             finally:
                 try:
-                    sub.close()
+                    kernel.unsubscribe(sub)
                 except Exception:
-                    pass
+                    try:
+                        sub.close()
+                    except Exception:
+                        pass
 
         resp = Response(
             stream_with_context(_stream()),

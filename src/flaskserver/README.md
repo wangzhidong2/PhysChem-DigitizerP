@@ -152,7 +152,7 @@ curl -N "http://127.0.0.1:8765/api/events?since=0"
 | GET | `/api/modules/<key>` | 单模块快照，`?points=N` 附带序列；含 `connection` 连接信息 |
 | GET | `/api/modules/<key>/series?limit=N` | 降采样序列（默认 2000 点）；`channels` 字段含每路曲线 |
 | GET | `/api/modules/<key>/channels/<cid>/raw?limit=N` | 单通道原始值历史快照（`points: [[t, raw], ...]`，默认 2000、上限 20000） |
-| GET | `/api/modules/<key>/channels/<cid>/raw/stream` | 单通道原始值实时流：默认 SSE；`?format=ndjson` 或 `Accept: application/x-ndjson` 返回 NDJSON；`?preview=1` 附带未落盘预览 |
+| GET | `/api/modules/<key>/channels/<cid>/raw/stream` | 单通道原始值实时流：默认 SSE；`?format=ndjson` 或 `Accept: application/x-ndjson` 返回 NDJSON；`?preview=1` 在未采集时也推实时预览（采集中仍只推 recorded，不重复） |
 | GET | `/api/modules/<key>/channels` | 通道列表（模式 / 端口 / 采样间隔 / 连接状态） |
 | POST | `/api/modules/<key>/channels` | 新增通道，如 `{"name":"通道2","mode":"模拟器","sample_interval_ms":100,"connect":true}` |
 | PATCH | `/api/modules/<key>/channels/<cid>` | 修改单路参数，如 `{"sample_interval_ms":200}` 或 `{"mode":"串口","port":"COM3","connect":true}` |

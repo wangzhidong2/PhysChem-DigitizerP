@@ -630,6 +630,10 @@ class EventSubscription:
                 break
         return out
 
+    @property
+    def closed(self):
+        return self._closed
+
     def close(self):
         self._closed = True
         try:
@@ -658,9 +662,20 @@ class EventBus:
             self._subs.append(sub)
         return sub
 
+    def unsubscribe(self, sub):
+        """移除并关闭一个订阅者（长连接/流断开时调用，避免 _subs 累积）。"""
+        with self._lock:
+            try:
+                self._subs.remove(sub)
+            except ValueError:
+                pass
+        sub.close()
+
     def publish(self, event):
         with self._lock:
-            subs = list(self._subs)
+            subs = [s for s in self._subs if not s.closed]
+            if len(subs) != len(self._subs):
+                self._subs = subs   # 顺手清理只调用过 close() 的旧订阅
         for sub in subs:
             sub.put(event)
 
@@ -1093,6 +1108,11 @@ class SensorKernel:
                         log.error("内核事件回调失败: %s", e)
             threading.Thread(target=_consume, daemon=True).start()
         return sub
+
+    def unsubscribe(self, sub):
+        """取消订阅并从事件总线移除（流式接口断开时调用）。"""
+        if sub is not None:
+            self._bus.unsubscribe(sub)
 
     def _publish(self, kind, channel_id=None, data=None):
         self._bus.publish(KernelEvent(kind, channel_id, data or {}))
