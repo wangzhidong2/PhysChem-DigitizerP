@@ -90,6 +90,13 @@ class TemperatureKernel(MultiChannelKernel):
     x_label = '时间 (秒)'
     y_label = '温度 (℃)'
 
+    def raw_unit(self, channel=None):
+        # sensor_temp_data 存的是传感器温度（℃），不是 ADC 计数
+        return '℃'
+
+    def value_unit(self, channel=None):
+        return '℃'
+
     def __init__(self):
         super().__init__()
         # 模块级镜像字段（旧配置兼容；第 1 路为准）

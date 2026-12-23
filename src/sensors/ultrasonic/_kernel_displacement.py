@@ -72,6 +72,12 @@ class DisplacementKernel(MultiChannelKernel):
     x_label = '时间 (秒)'
     y_label = '距离 (厘米)'
 
+    def raw_unit(self, channel=None):
+        return 'µs'
+
+    def value_unit(self, channel=None):
+        return 'cm'
+
     def __init__(self):
         super().__init__()
         self.config = self.load_config()

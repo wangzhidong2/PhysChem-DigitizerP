@@ -83,6 +83,13 @@ class VelocityKernel(MultiChannelKernel):
     x_label = '时间 (秒)'
     y_label = '速度 (cm/s)'
 
+    def raw_unit(self, channel=None):
+        return 'µs'
+
+    def value_unit(self, channel=None):
+        # convert() 返回的是回波换算的距离值（cm）；速度在派生字段 velocity（cm/s）
+        return 'cm'
+
     def __init__(self):
         super().__init__()
         # 采样窗口（点数，全部通道共用）
@@ -189,6 +196,7 @@ class VelocityKernel(MultiChannelKernel):
             if ch is not None:
                 data = dict(data or {})
                 data['velocity'] = getattr(ch, 'last_velocity', None)
+                data['velocity_unit'] = 'cm/s'
         super()._publish(kind, channel_id, data)
 
     # ---------------- 快照 / 导出 ----------------

@@ -128,6 +128,12 @@ class PhKernel(MultiChannelKernel):
     x_label = '时间 (秒)'
     y_label = 'pH值'
 
+    def raw_unit(self, channel=None):
+        return 'ADC'
+
+    def value_unit(self, channel=None):
+        return 'pH'
+
     def __init__(self):
         super().__init__()
         # 模块级镜像字段（旧配置兼容；第 1 路为准）

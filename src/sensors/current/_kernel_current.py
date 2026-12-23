@@ -131,6 +131,13 @@ class CurrentKernel(MultiChannelKernel):
     x_label = '时间 (秒)'
     y_label = '电流 (A)'
 
+    def raw_unit(self, channel=None):
+        return 'ADC'
+
+    def value_unit(self, channel=None):
+        # convert() 返回值固定为安培；显示单位（current_unit）只影响快照显示
+        return 'A'
+
     ADC_BITS_OPTIONS = ADC_BITS_OPTIONS
     VREF = VREF
     ACS712_RANGES = ACS712_RANGES

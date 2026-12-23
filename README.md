@@ -617,7 +617,7 @@ PCD_HEADLESS_HOST=0.0.0.0 PCD_TOKEN=mysecret python src/headless.py
 | **浏览器仪表盘** | 桌面式界面（窗口／任务栏／开始菜单），实时曲线、模块控制、连接管理（串口／模拟器，与主程序复用同一套逻辑） |
 | **实时双向同步** | 桌面端与网页端操作的是同一份内核状态：任一端改名/改色/换模式/改采样间隔/校准/显隐/增删通道/启停采集，另一端立即刷新（桌面 ≈10–20 ms，网页走 SSE 推送） |
 | **仪表盘登录** | **本机回环访问免密钥**，打开即进桌面；只有从局域网打开且开启鉴权时才显示登录页，登录后地址栏自动带 `?token=`，刷新或分享链接可直接进入 |
-| **REST API** | `/api/health`、`/api/modules`、`/api/modules/<key>`、`/series`、`/export.csv`、`/events`，以及 `collect`／`command`／`params` 控制端点 |
+| **REST API** | `/api/health`、`/api/modules`、`/api/modules/<key>`、`/series`、`/channels/<cid>/raw`（原始值快照）、`/channels/<cid>/raw/stream`（SSE/NDJSON 原始值流）、`/export.csv`、`/events`，以及 `collect`／`command`／`params` 控制端点 |
 | **运行日志设置** | 仪表盘 **开始菜单 → 运行日志** 可开关「写入 logs.json」、调详细度（简略/标准/详细）与最大条数、一键下载日志；与桌面端设置页共用 `app_config.json`，即时生效（见 6.10.1） |
 | **MCP 服务** | `./src/flaskserver/mcp_server.py` 按 **MCP 2026-07-28** 暴露 13 个工具（读状态／改参数／采集／校准／导出／生成报告）；支持 `http`（连桌面端）与 `local`（进程内直连内核，无 GUI）两种后端；每个工具统一回传 `ok/error/hint/state` |
 

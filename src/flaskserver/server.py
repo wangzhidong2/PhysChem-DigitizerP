@@ -18,6 +18,7 @@ flaskserver.server — Flask app、路由、token 校验、静态托管
 
 import json
 import os
+import queue
 import re
 import socket
 import tempfile
@@ -39,6 +40,10 @@ _LOG_CFG_LOCK = threading.Lock()
 _LOG_LEVELS = ('warning', 'info', 'debug')
 _LOG_DEFAULTS = {'enabled': True, 'level': 'info', 'max_entries': 5000}
 _READ_TIMEOUT_S = 8.0
+#: 原始值快照一次最多返回点数（避免超大 JSON）
+_MAX_RAW_LIMIT = 20000
+#: 原始值流式心跳间隔（秒）
+_RAW_STREAM_HEARTBEAT_S = 15.0
 
 #: 网页仪表盘外观默认值（与桌面端设置分开，存 app_config.json → WebDashboard）
 WEB_DEFAULT_THEME_MODE = 'system'
@@ -579,6 +584,134 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
         return jsonify({'ok': True, 'key': key,
                         'points': service.series(key, limit=limit),
                         'channels': service.series_channels(key, limit=limit)})
+
+    @app.route('/api/modules/<key>/channels/<int:cid>/raw')
+    def module_channel_raw(key, cid):
+        """单通道原始值历史快照（raw_data，与处理后曲线 /series 分开）。"""
+        r = _check_token(write=False)
+        if r is not None:
+            return r
+        if key not in service.keys():
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        try:
+            limit = int(request.args.get('limit', 2000))
+        except (TypeError, ValueError):
+            return _error(400, 'bad_request', 'limit 必须是整数')
+        limit = max(1, min(limit, _MAX_RAW_LIMIT))
+        snap = service.raw_snapshot(key, cid, limit=limit)
+        if snap is None:
+            return _error(404, 'channel_not_found', '通道不存在: %s' % cid)
+        return jsonify(dict(snap, ok=True, limit=limit))
+
+    @app.route('/api/modules/<key>/channels/<int:cid>/raw/stream')
+    def module_channel_raw_stream(key, cid):
+        """单通道原始值实时流：默认 SSE，`?format=ndjson` 或 Accept 返回 NDJSON。"""
+        r = _check_token(write=False)
+        if r is not None:
+            return r
+        if key not in service.keys():
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        kernel = service.get(key)
+        if kernel is None:
+            return _error(404, 'module_not_found', '模块不存在: %s' % key)
+        if kernel.get_channel(cid) is None:
+            return _error(404, 'channel_not_found', '通道不存在: %s' % cid)
+
+        raw_fmt = request.args.get('format')
+        if raw_fmt is None or raw_fmt == '':
+            accept = (request.headers.get('Accept') or '').lower()
+            raw_fmt = ('ndjson' if 'application/x-ndjson' in accept
+                       and 'text/event-stream' not in accept else 'sse')
+        fmt = str(raw_fmt).strip().lower()
+        if fmt not in ('sse', 'ndjson'):
+            return _error(400, 'bad_value', 'format 必须是 sse 或 ndjson')
+        preview = str(request.args.get('preview', '')).strip().lower() in (
+            '1', 'true', 'yes', 'on')
+        sample_kinds = (('sample_recorded', 'sample_preview') if preview
+                        else ('sample_recorded',))
+
+        def _stream():
+            sub = kernel.subscribe(maxsize=4096)
+            try:
+                if fmt == 'sse':
+                    yield 'retry: 3000\n\n'
+                last_heartbeat = time.monotonic()
+                while True:
+                    ch_now = kernel.get_channel(cid)
+                    if ch_now is None:
+                        if fmt == 'sse':
+                            yield ('event: close\n'
+                                   'data: {"reason":"channel_removed"}\n\n')
+                        else:
+                            yield '{"event":"close","reason":"channel_removed"}\n'
+                        break
+                    try:
+                        event = sub.get(timeout=0.5)
+                    except queue.Empty:
+                        now = time.monotonic()
+                        if now - last_heartbeat >= _RAW_STREAM_HEARTBEAT_S:
+                            last_heartbeat = now
+                            if fmt == 'sse':
+                                yield ': ping %d\n\n' % int(time.time())
+                            else:
+                                yield '{"heartbeat":true}\n'
+                        continue
+                    except Exception:
+                        break
+                    if event is None:
+                        break
+                    kind = getattr(event, 'kind', '')
+                    if kind not in sample_kinds:
+                        continue
+                    if getattr(event, 'channel_id', None) != cid:
+                        continue
+                    # preview 只用于补足未落盘/暂停时的实时值；
+                    # 采集进行中同一行随后会发 recorded，跳过 preview 避免重复点。
+                    if (kind == 'sample_preview'
+                            and getattr(kernel, 'collecting', False)):
+                        continue
+                    data = dict(getattr(event, 'data', None) or {})
+                    payload = {
+                        'key': key,
+                        'channel_id': cid,
+                        'seq': data.get('seq'),
+                        't': data.get('t'),
+                        'raw': data.get('raw'),
+                        'raw_unit': kernel.raw_unit(ch_now),
+                        'value': data.get('value'),
+                        'value_unit': kernel.value_unit(ch_now),
+                    }
+                    # 保留模块附加字段（如速度内核的 velocity）
+                    for k, v in data.items():
+                        if k not in payload:
+                            payload[k] = v
+                    if fmt == 'sse':
+                        lines = []
+                        if payload.get('seq') is not None:
+                            lines.append('id: %s' % payload['seq'])
+                        lines.append('event: sample')
+                        lines.append('data: ' +
+                                     json.dumps(payload, ensure_ascii=False))
+                        yield '\n'.join(lines) + '\n\n'
+                    else:
+                        yield json.dumps(payload, ensure_ascii=False) + '\n'
+            finally:
+                try:
+                    kernel.unsubscribe(sub)
+                except Exception:
+                    try:
+                        sub.close()
+                    except Exception:
+                        pass
+
+        resp = Response(
+            stream_with_context(_stream()),
+            mimetype=('application/x-ndjson' if fmt == 'ndjson'
+                      else 'text/event-stream'))
+        resp.headers['Cache-Control'] = 'no-cache'
+        resp.headers['X-Accel-Buffering'] = 'no'
+        resp.headers['Connection'] = 'keep-alive'
+        return resp
 
     @app.route('/api/modules/<key>/export.csv')
     def module_csv(key):

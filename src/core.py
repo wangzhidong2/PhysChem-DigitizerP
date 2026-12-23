@@ -630,6 +630,10 @@ class EventSubscription:
                 break
         return out
 
+    @property
+    def closed(self):
+        return self._closed
+
     def close(self):
         self._closed = True
         try:
@@ -658,9 +662,20 @@ class EventBus:
             self._subs.append(sub)
         return sub
 
+    def unsubscribe(self, sub):
+        """移除并关闭一个订阅者（长连接/流断开时调用，避免 _subs 累积）。"""
+        with self._lock:
+            try:
+                self._subs.remove(sub)
+            except ValueError:
+                pass
+        sub.close()
+
     def publish(self, event):
         with self._lock:
-            subs = list(self._subs)
+            subs = [s for s in self._subs if not s.closed]
+            if len(subs) != len(self._subs):
+                self._subs = subs   # 顺手清理只调用过 close() 的旧订阅
         for sub in subs:
             sub.put(event)
 
@@ -1094,6 +1109,11 @@ class SensorKernel:
             threading.Thread(target=_consume, daemon=True).start()
         return sub
 
+    def unsubscribe(self, sub):
+        """取消订阅并从事件总线移除（流式接口断开时调用）。"""
+        if sub is not None:
+            self._bus.unsubscribe(sub)
+
     def _publish(self, kind, channel_id=None, data=None):
         self._bus.publish(KernelEvent(kind, channel_id, data or {}))
 
@@ -1494,6 +1514,36 @@ class SensorKernel:
             return []
         pairs = list(zip(ch.time_data, self.channel_values(ch)))
         if limit and len(pairs) > limit:
+            pairs = pairs[-int(limit):]
+        return pairs
+
+    def raw_values(self, channel):
+        """一路通道的原始值历史序列。
+
+        各内核已把 ``channel.raw_data`` 别名到自己的原始数据列表
+        （如 ADC 计数、回波时间、传感器温度），这里统一读取。
+        """
+        return getattr(channel, 'raw_data', None) or []
+
+    def raw_unit(self, channel=None):
+        """一路通道原始值（raw）的单位/含义，如 ADC / µs / ℃。"""
+        return 'raw'
+
+    def value_unit(self, channel=None):
+        """内核事件 value 字段的单位（与 convert() 返回值一致）。"""
+        return ''
+
+    def raw_series(self, cid=None, limit=2000):
+        """原始值序列 ``[(t, raw), ...]``；limit 只保留最后 N 点。"""
+        if cid is None:
+            ch = next((c for c in self.channels if self.raw_values(c)), None)
+        else:
+            ch = self.get_channel(cid)
+        if ch is None:
+            return []
+        raws = self.raw_values(ch)
+        pairs = list(zip(ch.time_data, raws))
+        if limit and len(pairs) > int(limit):
             pairs = pairs[-int(limit):]
         return pairs
 
@@ -2172,6 +2222,43 @@ class KernelRegistry:
                 'points': points,
             })
         return out
+
+    def raw_snapshot(self, key, cid, limit=2000):
+        """单通道原始值快照（供 /api/modules/<key>/channels/<cid>/raw）。
+
+        返回 None 表示模块不存在或通道不存在。
+        """
+        kernel = self.get(key)
+        if kernel is None:
+            return None
+        try:
+            ch = kernel.get_channel(cid)
+            if ch is None:
+                return None
+            rows = list(zip(ch.time_data, kernel.raw_values(ch)))
+            total = len(rows)
+            if limit and len(rows) > int(limit):
+                points = rows[-int(limit):]
+            else:
+                points = rows
+            latest = None
+            if points:
+                t, raw = points[-1]
+                latest = {'t': t, 'raw': raw}
+            return {
+                'key': key,
+                'channel_id': int(cid),
+                'name': ch.name,
+                'collecting': bool(getattr(kernel, 'collecting', False)),
+                'total_points': total,
+                'raw_unit': kernel.raw_unit(ch),
+                'value_unit': kernel.value_unit(ch),
+                'points': points,
+                'latest': latest,
+            }
+        except Exception as e:
+            log.error("KernelRegistry.raw_snapshot(%s/%s) 失败: %s", key, cid, e)
+            return None
 
     def csv(self, key):
         kernel = self.get(key)
