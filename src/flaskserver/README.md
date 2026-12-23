@@ -151,6 +151,8 @@ curl -N "http://127.0.0.1:8765/api/events?since=0"
 | GET | `/api/modules` | 模块列表与状态摘要 |
 | GET | `/api/modules/<key>` | 单模块快照，`?points=N` 附带序列；含 `connection` 连接信息 |
 | GET | `/api/modules/<key>/series?limit=N` | 降采样序列（默认 2000 点）；`channels` 字段含每路曲线 |
+| GET | `/api/modules/<key>/channels/<cid>/raw?limit=N` | 单通道原始值历史快照（`points: [[t, raw], ...]`，默认 2000、上限 20000） |
+| GET | `/api/modules/<key>/channels/<cid>/raw/stream` | 单通道原始值实时流：默认 SSE；`?format=ndjson` 或 `Accept: application/x-ndjson` 返回 NDJSON；`?preview=1` 附带未落盘预览 |
 | GET | `/api/modules/<key>/channels` | 通道列表（模式 / 端口 / 采样间隔 / 连接状态） |
 | POST | `/api/modules/<key>/channels` | 新增通道，如 `{"name":"通道2","mode":"模拟器","sample_interval_ms":100,"connect":true}` |
 | PATCH | `/api/modules/<key>/channels/<cid>` | 修改单路参数，如 `{"sample_interval_ms":200}` 或 `{"mode":"串口","port":"COM3","connect":true}` |
@@ -178,6 +180,13 @@ curl http://127.0.0.1:8765/api/modules
 curl -X POST http://127.0.0.1:8765/api/modules/force_sensor/collect \
      -H "Content-Type: application/json" -d '{"action":"start"}'
 curl "http://127.0.0.1:8765/api/modules/force_sensor/series?limit=100"
+
+# 单通道原始值历史快照
+curl "http://127.0.0.1:8765/api/modules/force_sensor/channels/1/raw?limit=100"
+
+# 单通道原始值实时流：SSE / NDJSON
+curl -N "http://127.0.0.1:8765/api/modules/force_sensor/channels/1/raw/stream"
+curl -N "http://127.0.0.1:8765/api/modules/force_sensor/channels/1/raw/stream?format=ndjson"
 
 # 局域网来源（鉴权开启时）：读写都要带令牌
 curl -H "X-Auth-Token: <密钥>" http://192.168.1.20:8765/api/modules
