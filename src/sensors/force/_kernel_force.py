@@ -107,6 +107,16 @@ class ForceKernel(MultiChannelKernel):
     x_label = '时间 (秒)'
     y_label = '质量 (克)'
 
+    def raw_unit(self, channel=None):
+        return 'ADC'
+
+    def value_unit(self, channel=None):
+        # convert() 已校准时返回克值，未校准时原样返回 ADC 计数
+        ch = channel or getattr(self, 'main_channel', lambda: None)()
+        calibrated = (getattr(ch, 'calibrated', None)
+                      if ch is not None else getattr(self, 'calibrated', False))
+        return 'g' if calibrated else 'raw'
+
     def __init__(self):
         super().__init__()
         # 模块级镜像字段（旧配置兼容；第 1 路为准）

@@ -151,8 +151,8 @@ curl -N "http://127.0.0.1:8765/api/events?since=0"
 | GET | `/api/modules` | 模块列表与状态摘要 |
 | GET | `/api/modules/<key>` | 单模块快照，`?points=N` 附带序列；含 `connection` 连接信息 |
 | GET | `/api/modules/<key>/series?limit=N` | 降采样序列（默认 2000 点）；`channels` 字段含每路曲线 |
-| GET | `/api/modules/<key>/channels/<cid>/raw?limit=N` | 单通道原始值历史快照（`points: [[t, raw], ...]`，默认 2000、上限 20000） |
-| GET | `/api/modules/<key>/channels/<cid>/raw/stream` | 单通道原始值实时流：默认 SSE；`?format=ndjson` 或 `Accept: application/x-ndjson` 返回 NDJSON；`?preview=1` 在未采集时也推实时预览（采集中仍只推 recorded，不重复） |
+| GET | `/api/modules/<key>/channels/<cid>/raw?limit=N` | 单通道原始值历史快照（`points: [[t, raw], ...]`，带 `raw_unit` / `value_unit`；默认 2000、上限 20000） |
+| GET | `/api/modules/<key>/channels/<cid>/raw/stream` | 单通道原始值实时流：默认 SSE；`?format=ndjson` 或 `Accept: application/x-ndjson` 返回 NDJSON；事件带 `raw/raw_unit/value/value_unit/seq`；`?preview=1` 在未采集时也推实时预览（采集中仍只推 recorded，不重复） |
 | GET | `/api/modules/<key>/channels` | 通道列表（模式 / 端口 / 采样间隔 / 连接状态） |
 | POST | `/api/modules/<key>/channels` | 新增通道，如 `{"name":"通道2","mode":"模拟器","sample_interval_ms":100,"connect":true}` |
 | PATCH | `/api/modules/<key>/channels/<cid>` | 修改单路参数，如 `{"sample_interval_ms":200}` 或 `{"mode":"串口","port":"COM3","connect":true}` |
@@ -191,6 +191,130 @@ curl -N "http://127.0.0.1:8765/api/modules/force_sensor/channels/1/raw/stream?fo
 # 局域网来源（鉴权开启时）：读写都要带令牌
 curl -H "X-Auth-Token: <密钥>" http://192.168.1.20:8765/api/modules
 ```
+
+### 单通道原始值接口（历史快照 + 实时流）
+
+模块名使用 `key`（如 `voltage_sensor` / `force_sensor`），通道 `cid` 可从
+`GET /api/modules/<key>/channels` 取得。接口沿用同一套鉴权：本机回环免密钥；
+局域网来源需要 `X-Auth-Token` 或 `?token=`（`EventSource` 可直接拼 `?token=`）。
+
+**1）准备一个通道（模拟器为例）**
+
+```bash
+curl -X POST http://127.0.0.1:8765/api/modules/voltage_sensor/command \
+     -H "Content-Type: application/json" \
+     -d '{"action":"set_connection","params":{"mode":"模拟器","port":"","connect":true}}'
+curl -X POST http://127.0.0.1:8765/api/modules/voltage_sensor/collect \
+     -H "Content-Type: application/json" -d '{"action":"start"}'
+```
+
+**2）历史原始值快照**：`GET /api/modules/<key>/channels/<cid>/raw?limit=2000`
+
+```bash
+curl "http://127.0.0.1:8765/api/modules/voltage_sensor/channels/1/raw?limit=100"
+```
+
+```json
+{
+  "ok": true,
+  "key": "voltage_sensor",
+  "channel_id": 1,
+  "name": "通道1",
+  "collecting": true,
+  "total_points": 120,
+  "limit": 100,
+  "raw_unit": "ADC",
+  "value_unit": "V",
+  "points": [[0.102, 106], [0.203, 115]],
+  "latest": {"t": 0.203, "raw": 115}
+}
+```
+
+`points` 是 `[时间秒, 原始值]`，`latest` 是最后一个原始点；`raw_unit` 表示原始值
+含义，`value_unit` 表示实时流里 `value` 的单位。`limit` 默认 2000，最大 20000。
+
+**3）实时原始值流**：`GET /api/modules/<key>/channels/<cid>/raw/stream`
+
+默认 SSE（适合浏览器 `EventSource`）：
+
+```bash
+curl -N "http://127.0.0.1:8765/api/modules/voltage_sensor/channels/1/raw/stream"
+```
+
+```text
+retry: 3000
+
+id: 22
+event: sample
+data: {"key":"voltage_sensor","channel_id":1,"seq":22,"t":2.11,"raw":106,"raw_unit":"ADC","value":0.0854,"value_unit":"V"}
+```
+
+NDJSON（适合脚本 / AI Agent，每行一个 JSON；`?format=ndjson` 或请求头
+`Accept: application/x-ndjson` 均可）：
+
+```bash
+curl -N "http://127.0.0.1:8765/api/modules/voltage_sensor/channels/1/raw/stream?format=ndjson"
+```
+
+```json
+{"key":"voltage_sensor","channel_id":1,"seq":22,"t":2.11,"raw":106,"raw_unit":"ADC","value":0.0854,"value_unit":"V"}
+```
+
+Python 调用（只用标准库）：
+
+```python
+import json, urllib.request
+
+url = ("http://127.0.0.1:8765/api/modules/voltage_sensor/channels/1/"
+       "raw/stream?format=ndjson")
+with urllib.request.urlopen(url) as resp:
+    for line in resp:
+        ev = json.loads(line.decode())
+        if ev.get("heartbeat") or ev.get("event") == "close":
+            continue
+        print(ev["t"], ev["raw"], ev["raw_unit"],
+              ev["value"], ev["value_unit"])
+```
+
+浏览器 SSE 调用：
+
+```js
+const es = new EventSource(
+  '/api/modules/voltage_sensor/channels/1/raw/stream');
+es.addEventListener('sample', (e) => {
+  const p = JSON.parse(e.data);
+  console.log(p.t, p.raw, p.raw_unit, p.value, p.value_unit);
+});
+es.addEventListener('close', () => es.close());
+```
+
+**单位对应表**（`value` 是内核 `convert()` 的直接换算结果，按基础单位返回；
+`sensor_config` / 设置里的显示单位如 `mA`、`kV`、`N` 只影响界面/快照显示，
+不改变流式 `value`，`value_unit` 始终与实际 `value` 对应）：
+
+| 模块 key | `raw_unit` | `value_unit` | 说明 |
+|---|---|---|---|
+| `current_sensor` | `ADC` | `A` | 电流 |
+| `voltage_sensor` | `ADC` | `V` | 电压 |
+| `electronics_sensor` | `ADC` | `V` / `A` | 电压路 `V`，电流路 `A`（见 `channels[].role`） |
+| `force_sensor` | `ADC` | `g` / `raw` | 已校准为 `g`；未校准时 `value` 等于原始 ADC 计数 |
+| `ph_sensor` | `ADC` | `pH` | pH 值 |
+| `temperature_sensor` | `℃` | `℃` | 原始值本身是传感器温度 |
+| `ultrasonic_displacement` | `µs` | `cm` | 原始值为回波时间，`value` 为距离 |
+| `ultrasonic_velocity` | `µs` | `cm` | `value` 为距离；附加字段 `velocity` 为速度，单位见 `velocity_unit`（`cm/s`） |
+
+其他约定：
+
+- 默认只推送 `sample_recorded`（写入曲线/CSV 的点）；`?preview=1` 在未采集时
+  也推送实时预览（`seq` 为 `null`），采集中仍只推 `recorded`，不重复。
+- 流事件带 `seq`，客户端可用它检测跳号；模块附加字段（如 `velocity` /
+  `velocity_unit`）会一并透传。
+- 心跳：SSE 每 15 秒发送 `: ping <时间>` 注释行；NDJSON 发送
+  `{"heartbeat":true}`，客户端忽略即可（或按上面的示例跳过）。
+- 通道被删除时发送 `{"event":"close","reason":"channel_removed"}`（SSE 为
+  `event: close`）并断开；重连只从当前时刻继续，不做 `Last-Event-ID` 回放。
+- 错误：模块不存在 `404 module_not_found`，通道不存在 `404 channel_not_found`，
+  `limit` 非整数 `400 bad_request`，`format` 非 `sse`/`ndjson` `400 bad_value`。
 
 ## MCP（AI Agent 接入）
 

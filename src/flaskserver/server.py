@@ -637,7 +637,8 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
                     yield 'retry: 3000\n\n'
                 last_heartbeat = time.monotonic()
                 while True:
-                    if kernel.get_channel(cid) is None:
+                    ch_now = kernel.get_channel(cid)
+                    if ch_now is None:
                         if fmt == 'sse':
                             yield ('event: close\n'
                                    'data: {"reason":"channel_removed"}\n\n')
@@ -676,7 +677,9 @@ def build_app(service, token='', allow_lan=False, enable_cors=False,
                         'seq': data.get('seq'),
                         't': data.get('t'),
                         'raw': data.get('raw'),
+                        'raw_unit': kernel.raw_unit(ch_now),
                         'value': data.get('value'),
+                        'value_unit': kernel.value_unit(ch_now),
                     }
                     # 保留模块附加字段（如速度内核的 velocity）
                     for k, v in data.items():

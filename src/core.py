@@ -1525,6 +1525,14 @@ class SensorKernel:
         """
         return getattr(channel, 'raw_data', None) or []
 
+    def raw_unit(self, channel=None):
+        """一路通道原始值（raw）的单位/含义，如 ADC / µs / ℃。"""
+        return 'raw'
+
+    def value_unit(self, channel=None):
+        """内核事件 value 字段的单位（与 convert() 返回值一致）。"""
+        return ''
+
     def raw_series(self, cid=None, limit=2000):
         """原始值序列 ``[(t, raw), ...]``；limit 只保留最后 N 点。"""
         if cid is None:
@@ -2243,6 +2251,8 @@ class KernelRegistry:
                 'name': ch.name,
                 'collecting': bool(getattr(kernel, 'collecting', False)),
                 'total_points': total,
+                'raw_unit': kernel.raw_unit(ch),
+                'value_unit': kernel.value_unit(ch),
                 'points': points,
                 'latest': latest,
             }

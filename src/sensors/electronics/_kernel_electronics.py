@@ -125,6 +125,14 @@ class ElectronicsKernel(MultiChannelKernel):
     x_label = '时间 (秒)'
     y_label = '电压 (V)'
 
+    def raw_unit(self, channel=None):
+        return 'ADC'
+
+    def value_unit(self, channel=None):
+        # 电压路 convert() 返回 V，电流路返回 A
+        role = getattr(channel, 'role', ROLE_VOLTAGE)
+        return 'V' if role == ROLE_VOLTAGE else 'A'
+
     CHANNEL_EXTRA_FIELDS = (
         'role',
         'v_source', 'v_adc_bits', 'divider_ratio', 'amp_ratio',

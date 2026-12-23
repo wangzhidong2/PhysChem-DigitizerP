@@ -116,6 +116,13 @@ class VoltageKernel(MultiChannelKernel):
     x_label = '时间 (秒)'
     y_label = '电压 (V)'
 
+    def raw_unit(self, channel=None):
+        return 'ADC'
+
+    def value_unit(self, channel=None):
+        # convert() 返回值固定为伏特；显示单位（current_unit）只影响快照显示
+        return 'V'
+
     ADC_BITS_OPTIONS = ADC_BITS_OPTIONS
     ADS1115_PGA_RANGES = ADS1115_PGA_RANGES
     ADS1115_CHANNELS = ADS1115_CHANNELS
