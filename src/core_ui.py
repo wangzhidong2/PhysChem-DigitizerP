@@ -2905,25 +2905,50 @@ class AIRequestThread(QThread):
 # ============================================================
 
 MCP_INSTALL_SPEC = 'mcp>=2.3'
+MCP_MIN_VERSION = '2.3'
+
+
+def _version_tuple(version):
+    """把 'x.y.z...' 转成可比较元组；无法解析的段按 0 处理。"""
+    out = []
+    for part in str(version or '').split('.'):
+        digits = ''
+        for ch in part:
+            if ch.isdigit():
+                digits += ch
+            elif digits:
+                break
+        out.append(int(digits or 0))
+    return tuple(out)
+
+
+def mcp_version_compatible(version):
+    """mcp 版本是否满足最低要求（空版本视为未知，按可用处理）。"""
+    if not str(version or '').strip():
+        return True
+    return _version_tuple(version) >= _version_tuple(MCP_MIN_VERSION)
 
 
 def probe_mcp_package():
     """检查 mcp Python 包是否安装，返回 (found, version)。
 
     只查 find_spec 与 metadata，不实际 import，避免把重库拉进界面进程。
+    打包版中 dist-info 作为数据随包收集，即使 find_spec 不可见也按已安装处理。
     """
     from importlib import invalidate_caches, metadata, util
+    found = False
     try:
         invalidate_caches()
         found = util.find_spec('mcp') is not None
     except (ImportError, ValueError):
         found = False
     version = ''
-    if found:
-        try:
-            version = metadata.version('mcp')
-        except Exception:
-            version = ''
+    try:
+        version = metadata.version('mcp')
+    except Exception:
+        version = ''
+    if version and not found:
+        found = True
     return found, version
 
 
@@ -2950,7 +2975,10 @@ def build_mcp_client_config(host=None):
     与令牌）；为 None 或缺少插件时回退到 app_cfg 配置。
     """
     plugin = getattr(host, 'data_plugin', None) if host is not None else None
-    port = int(app_cfg.serverPort.value or 8765)
+    try:
+        port = int(app_cfg.serverPort.value or 8765)
+    except (TypeError, ValueError):
+        port = 8765
     api_base = 'http://127.0.0.1:%d' % port
     running = False
     if plugin is not None:
@@ -3071,7 +3099,7 @@ class AIModeDialog(Dialog):
     def _make_option(self, icon, title, desc, key):
         card = CardWidget(self)
         card.setBorderRadius(10)
-        card.setFixedHeight(86)
+        card.setMinimumHeight(86)
         card.setClickEnabled(True)
         card.setCursor(Qt.CursorShape.PointingHandCursor)
         card.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -3102,7 +3130,6 @@ class AIMcpGuideDialog(Dialog):
             "把本机实验采集能力开放给 Claude Desktop / Cursor / OpenCode 等 MCP 客户端",
             parent)
         self.setFixedWidth(720)
-        self.setMinimumHeight(600)
         self.textLayout.setSpacing(4)
         self.textLayout.setContentsMargins(16, 10, 16, 6)
         self.buttonGroup.setFixedHeight(64)
@@ -3138,7 +3165,14 @@ class AIMcpGuideDialog(Dialog):
 
         if self.info['mcp_found']:
             ver = ("（v%s）" % self.info['mcp_version']) if self.info['mcp_version'] else ""
-            mcp_icon, mcp_text = FluentIcon.COMPLETED, "mcp 包已安装%s" % ver
+            if mcp_version_compatible(self.info['mcp_version']):
+                mcp_icon, mcp_text = (
+                    FluentIcon.COMPLETED, "mcp 包已安装%s" % ver)
+            else:
+                mcp_icon = FluentIcon.INFO
+                mcp_text = (
+                    "mcp %s 版本过旧（需要 ≥%s），请执行：pip install -U \"%s\""
+                    % (ver or '', MCP_MIN_VERSION, MCP_INSTALL_SPEC))
         else:
             mcp_icon = FluentIcon.INFO
             mcp_text = ('未检测到 mcp 包，请执行：pip install -U "%s"'
@@ -3152,7 +3186,7 @@ class AIMcpGuideDialog(Dialog):
         steps = BodyLabel(
             "1. 保持本程序运行，并确认主页「数据接口」已开启（默认自动启动，本机回环免密钥）。\n"
             "2. 将下方 JSON 加入 MCP 客户端配置（Claude Desktop / Cursor 等）并重启客户端。\n"
-            "3. 让 AI 先列出传感器模块，再连接、采集、分析；也可调用 analyze_measurement 提示词。", self)
+            "3. 让 AI 先列出模块，再连接、采集、分析（可用 analyze_measurement 提示词）。", self)
         steps.setWordWrap(True)
         self.textLayout.addWidget(steps)
         tip = CaptionLabel(
@@ -3167,7 +3201,8 @@ class AIMcpGuideDialog(Dialog):
         self.code_edit = PlainTextEdit(self)
         self.code_edit.setReadOnly(True)
         self.code_edit.setPlainText(self._json_text)
-        self.code_edit.setFont(QFont("Consolas", 10))
+        mono = mono_font_family() or "Consolas"
+        self.code_edit.setFont(QFont(mono, 10))
         self.code_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.code_edit.setMinimumHeight(205)
         self.code_edit.setMaximumHeight(225)
@@ -3196,8 +3231,8 @@ class AIMcpGuideDialog(Dialog):
 
         # qfluentwidgets Dialog 在 __init__ 里把尺寸锁成 240x192（宽高都固定），
         # 仅 setMinimumHeight 会被旧的 max height 压住导致布局挤压重叠；
-        # 这里按内容一次性设置最终固定尺寸（浅色/深色与常见 768p 屏幕均能容纳）。
-        self.setFixedSize(720, 665)
+        # 这里按内容一次性设置最终固定尺寸（含字体差异余量，768p 屏幕可容纳）。
+        self.setFixedSize(720, 680)
 
     @staticmethod
     def _make_status_row(parent, icon, title, text):
