@@ -17,6 +17,7 @@ import os
 import sys
 import json
 import bisect
+import secrets
 import weakref
 import importlib
 import importlib.util
@@ -27,14 +28,14 @@ import _vendor_boot  # noqa: E402  (有意放在 Qt / 组件库导入之前)
 
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QPushButton, QFrame, QSizePolicy, QTextEdit,
-    QApplication, QScrollArea, QListWidget, QListWidgetItem,
+    QPlainTextEdit, QApplication, QScrollArea, QListWidget, QListWidgetItem,
     QStyledItemDelegate, QStyle, QStackedWidget, QSplitter, QStyleOptionViewItem,
 )
 from PySide6.QtCore import (Qt, Signal, QThread, QPoint, QSize, QTimer,
                             QEvent, QAbstractNativeEventFilter)
 from PySide6.QtGui import (
     QFont, QColor, QPainter, QPen, QBrush, QPainterPath,
-    QFontMetrics, QTextOption, QIcon, QPixmap,
+    QFontMetrics, QTextOption, QIcon, QPixmap, QGuiApplication,
 )
 
 # FluentWidgets — WinUI3 风格组件库（导入时它会向 stdout 打印一行 Pro 推广
@@ -49,8 +50,9 @@ with _contextlib.redirect_stdout(_io.StringIO()):
         # 覆盖这两个名字（库的 lineEdit 未加入布局，文字区恒为 1px）
         SpinBox as _LibSpinBox,
         DoubleSpinBox as _LibDoubleSpinBox,
-        LineEdit, TextEdit, Dialog, MessageBox, MessageBoxBase, StrongBodyLabel,
+        LineEdit, TextEdit, PlainTextEdit, Dialog, MessageBox, MessageBoxBase, StrongBodyLabel,
         SubtitleLabel, BodyLabel, CaptionLabel, TitleLabel,
+        CardWidget, SimpleCardWidget, IconWidget,
         isDarkTheme, qconfig, QConfig, ConfigItem, OptionsConfigItem, OptionsValidator,
         ConfigSerializer,
         ExpandGroupSettingCard, FluentIcon, RadioButton, CheckBox, FlowLayout,
@@ -1919,25 +1921,40 @@ class ChartPanel(QWidget):
         self._ai_data_provider = provider
 
     def _on_ai_clicked(self):
-        """「AI分析实验」：无数据时提示，有数据则先采集实验信息再打开 AI 窗口。
+        """「AI分析实验」：先选择「对话式 AI」或「通过 MCP 调用」。
 
-        进入对话前弹出 AIExperimentInfoDialog 可填写实验名称、实验目的、
-        条件与备注（均为选填，留空可直接开始）；信息按模块记住并注入
-        system 提示词，AI 结合实验背景作答。对话窗口持有数据回调（而非
-        一次性快照）——每轮提问都实时取最新数据与参数，持续采集时 AI
-        看到的始终是最新状态。
+        对话式 AI 沿用原流程：无数据时提示，有数据则先采集实验信息再打开
+        AI 窗口；通过 MCP 调用不要求当前已有数据，直接弹出接入指引与带
+        访问令牌的 MCP 配置代码块。
         """
+        # 对话框 parent 用顶层窗口：qfluentwidgets 掩码对话框会以 parent 为
+        # 基准铺满遮罩；传 ChartPanel 这类子控件会导致窗口 transient parent
+        # 指向非顶层句柄（Qt 告警 “must be a top level window”）且遮罩尺寸
+        # 只覆盖图表区
+        host = self.window()
+        mode_dlg = AIModeDialog(host)
+        accepted = bool(mode_dlg.exec())
+        choice = mode_dlg.choice if accepted else None
+        mode_dlg.deleteLater()
+        if choice == 'mcp':
+            self._open_mcp_guide(host)
+        elif choice == 'chat':
+            self._start_ai_chat(host)
+
+    def _open_mcp_guide(self, host):
+        """打开「通过 MCP 调用」指引对话框。"""
+        dlg = AIMcpGuideDialog(host)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def _start_ai_chat(self, host):
+        """进入原有对话式 AI 流程（实验信息 → 对话窗口）。"""
         payload = None
         if self._ai_data_provider is not None:
             try:
                 payload = self._ai_data_provider()
             except Exception as e:
                 log.warning("AI 数据回调异常: %s", e)
-        # 对话框 parent 用顶层窗口：qfluentwidgets 掩码对话框会以 parent 为
-        # 基准铺满遮罩；传 ChartPanel 这类子控件会导致窗口 transient parent
-        # 指向非顶层句柄（Qt 告警 “must be a top level window”）且遮罩尺寸
-        # 只覆盖图表区
-        host = self.window()
         if not payload or not payload.get('points'):
             fluent_message_box(
                 host, "AI 分析实验",
@@ -2881,6 +2898,343 @@ class AIRequestThread(QThread):
             self.finished_ok.emit(content)
         except Exception as e:
             self.finished_err.emit(str(e))
+
+
+# ============================================================
+# AI 分析方式选择 + MCP 调用指引
+# ============================================================
+
+MCP_INSTALL_SPEC = 'mcp>=2.3'
+
+
+def probe_mcp_package():
+    """检查 mcp Python 包是否安装，返回 (found, version)。
+
+    只查 find_spec 与 metadata，不实际 import，避免把重库拉进界面进程。
+    """
+    from importlib import invalidate_caches, metadata, util
+    try:
+        invalidate_caches()
+        found = util.find_spec('mcp') is not None
+    except (ImportError, ValueError):
+        found = False
+    version = ''
+    if found:
+        try:
+            version = metadata.version('mcp')
+        except Exception:
+            version = ''
+    return found, version
+
+
+def _mcp_server_launch():
+    """按当前运行方式返回 MCP 服务启动的 (command, args)。
+
+    - 源码运行：当前 Python 解释器 + src/flaskserver/mcp_server.py 绝对路径
+    - PyInstaller 打包版：当前可执行文件 + `mcp` 子命令
+    """
+    if getattr(sys, 'frozen', False):
+        exe = os.path.abspath(sys.executable or sys.argv[0])
+        return exe, ['mcp']
+    py = os.path.abspath(sys.executable) if sys.executable else 'python'
+    script = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        'flaskserver', 'mcp_server.py')
+    return py, [os.path.abspath(script)]
+
+
+def build_mcp_client_config(host=None):
+    """生成「通过 MCP 调用」的客户端配置与状态信息（优先 HTTP 后端）。
+
+    host 为主窗口（可从中取 data_plugin 判断数据接口是否运行、取当前 URL
+    与令牌）；为 None 或缺少插件时回退到 app_cfg 配置。
+    """
+    plugin = getattr(host, 'data_plugin', None) if host is not None else None
+    port = int(app_cfg.serverPort.value or 8765)
+    api_base = 'http://127.0.0.1:%d' % port
+    running = False
+    if plugin is not None:
+        try:
+            running = bool(plugin.is_running())
+            if running and getattr(plugin, 'url', ''):
+                api_base = str(plugin.url).rstrip('/')
+        except Exception:
+            running = False
+
+    token = ''
+    if plugin is not None:
+        try:
+            token = str(plugin.token or '')
+        except Exception:
+            token = ''
+    if not token:
+        token = str(app_cfg.serverToken.value or '')
+    if not token:
+        # 本机回环本来免密钥，但按要求配置里始终带真实令牌：没有就生成并持久化
+        token = secrets.token_urlsafe(24)
+        try:
+            qconfig.set(app_cfg.serverToken, token)
+        except Exception:
+            pass
+
+    command, args = _mcp_server_launch()
+    config = {
+        'mcpServers': {
+            'physchem': {
+                'command': command,
+                'args': args,
+                'env': {
+                    'PCD_BACKEND': 'http',
+                    'PCD_API_BASE': api_base,
+                    'PCD_TOKEN': token,
+                },
+            }
+        }
+    }
+    mcp_found, mcp_version = probe_mcp_package()
+    return {
+        'running': running,
+        'has_plugin': plugin is not None,
+        'api_base': api_base,
+        'token': token,
+        'mcp_found': bool(mcp_found),
+        'mcp_version': str(mcp_version or ''),
+        'command': command,
+        'args': args,
+        'config': config,
+        'json_text': _format_mcp_config_json(config),
+    }
+
+
+def _format_mcp_config_json(config):
+    """把 MCP 配置格式化为紧凑易读的 JSON 文本（args 内联，便于代码块展示）。"""
+    server = config['mcpServers']['physchem']
+    args_text = json.dumps(server['args'], ensure_ascii=False)
+    env_items = list(server['env'].items())
+    env_lines = ',\n'.join(
+        '        %s: %s' % (json.dumps(k, ensure_ascii=False),
+                         json.dumps(v, ensure_ascii=False))
+        for k, v in env_items)
+    return '\n'.join((
+        '{',
+        '  "mcpServers": {',
+        '    "physchem": {',
+        '      "command": %s,' % json.dumps(server['command'], ensure_ascii=False),
+        '      "args": %s,' % args_text,
+        '      "env": {',
+        env_lines,
+        '      }',
+        '    }',
+        '  }',
+        '}',
+    ))
+
+
+class AIModeDialog(Dialog):
+    """「AI分析实验」入口：选择「对话式 AI」或「通过 MCP 调用」。"""
+
+    def __init__(self, parent=None):
+        super().__init__("AI 分析实验", "选择与 AI 交互的方式", parent)
+        self.setFixedWidth(560)
+        self.textLayout.setSpacing(8)
+        self.textLayout.setContentsMargins(16, 12, 16, 8)
+        self.buttonGroup.setFixedHeight(64)
+        self.buttonLayout.setContentsMargins(16, 8, 16, 8)
+        self._choice = None
+        self.yesButton.hide()
+        self.cancelButton.setText("取消")
+
+        self.chat_card = self._make_option(
+            FluentIcon.CHAT, "对话式 AI",
+            "在应用内直接对话，自动附带当前实验数据、参数与模块专属提示词。",
+            'chat')
+        self.mcp_card = self._make_option(
+            FluentIcon.ROBOT, "通过 MCP 调用",
+            "生成 MCP 配置，让 Claude / Cursor 等客户端通过 HTTP 数据接口操作本机实验系统。",
+            'mcp')
+        self.textLayout.addWidget(self.chat_card)
+        self.textLayout.addWidget(self.mcp_card)
+        hint = CaptionLabel(
+            "MCP 方式优先走本机 HTTP 数据接口（PCD_BACKEND=http），"
+            "与桌面端共享同一份内核与串口。", self)
+        hint.setWordWrap(True)
+        self.textLayout.addWidget(hint)
+
+    @property
+    def choice(self):
+        return self._choice
+
+    def _choose(self, key):
+        self._choice = key
+        self.accept()
+
+    def _make_option(self, icon, title, desc, key):
+        card = CardWidget(self)
+        card.setBorderRadius(10)
+        card.setFixedHeight(86)
+        card.setClickEnabled(True)
+        card.setCursor(Qt.CursorShape.PointingHandCursor)
+        card.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        lay = QHBoxLayout(card)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(14)
+        icon_w = IconWidget(icon.icon(), card)
+        icon_w.setFixedSize(28, 28)
+        lay.addWidget(icon_w, 0, Qt.AlignmentFlag.AlignVCenter)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(3)
+        col.addWidget(StrongBodyLabel(title, card))
+        desc_lbl = CaptionLabel(desc, card)
+        desc_lbl.setWordWrap(True)
+        col.addWidget(desc_lbl)
+        lay.addLayout(col, 1)
+        card.clicked.connect(lambda _=False, k=key: self._choose(k))
+        return card
+
+
+class AIMcpGuideDialog(Dialog):
+    """「通过 MCP 调用」指引：状态检测 + 配置代码块 + 复制按钮。"""
+
+    def __init__(self, parent=None, host=None):
+        super().__init__(
+            "通过 MCP 调用",
+            "把本机实验采集能力开放给 Claude Desktop / Cursor / OpenCode 等 MCP 客户端",
+            parent)
+        self.setFixedWidth(720)
+        self.setMinimumHeight(600)
+        self.textLayout.setSpacing(4)
+        self.textLayout.setContentsMargins(16, 10, 16, 6)
+        self.buttonGroup.setFixedHeight(64)
+        self.buttonLayout.setContentsMargins(16, 8, 16, 8)
+        self.yesButton.hide()
+        self.cancelButton.setText("关闭")
+
+        self._host = host if host is not None else parent
+        self.info = build_mcp_client_config(self._host)
+        self._json_text = self.info['json_text']
+
+        # ---- 环境状态（数据接口 + mcp 包）----
+        status_card = SimpleCardWidget(self)
+        status_card.setBorderRadius(8)
+        sl = QVBoxLayout(status_card)
+        sl.setContentsMargins(12, 5, 12, 5)
+        sl.setSpacing(4)
+
+        if not self.info['has_plugin']:
+            api_icon, api_text = (
+                FluentIcon.INFO,
+                "数据接口插件不可用（缺少 flask 或插件加载失败），请先修复依赖")
+        elif self.info['running']:
+            api_icon, api_text = (
+                FluentIcon.COMPLETED,
+                "运行中：%s" % self.info['api_base'])
+        else:
+            api_icon, api_text = (
+                FluentIcon.INFO,
+                "未运行，请先在主页「数据接口」卡片打开开关")
+        sl.addWidget(self._make_status_row(
+            status_card, api_icon, "数据接口", api_text))
+
+        if self.info['mcp_found']:
+            ver = ("（v%s）" % self.info['mcp_version']) if self.info['mcp_version'] else ""
+            mcp_icon, mcp_text = FluentIcon.COMPLETED, "mcp 包已安装%s" % ver
+        else:
+            mcp_icon = FluentIcon.INFO
+            mcp_text = ('未检测到 mcp 包，请执行：pip install -U "%s"'
+                        % MCP_INSTALL_SPEC)
+        sl.addWidget(self._make_status_row(
+            status_card, mcp_icon, "MCP 运行依赖", mcp_text))
+        self.textLayout.addWidget(status_card)
+
+        # ---- 接入步骤 ----
+        self.textLayout.addWidget(StrongBodyLabel("接入步骤", self))
+        steps = BodyLabel(
+            "1. 保持本程序运行，并确认主页「数据接口」已开启（默认自动启动，本机回环免密钥）。\n"
+            "2. 将下方 JSON 加入 MCP 客户端配置（Claude Desktop / Cursor 等）并重启客户端。\n"
+            "3. 让 AI 先列出传感器模块，再连接、采集、分析；也可调用 analyze_measurement 提示词。", self)
+        steps.setWordWrap(True)
+        self.textLayout.addWidget(steps)
+        tip = CaptionLabel(
+            "默认 HTTP 后端（PCD_BACKEND=http），与桌面端共享内核与串口；"
+            "无上位机时才考虑 local。常见配置：Claude Desktop 的 claude_desktop_config.json；"
+            "Cursor 的 ~/.cursor/mcp.json。", self)
+        tip.setWordWrap(True)
+        self.textLayout.addWidget(tip)
+
+        # ---- JSON 代码块（等宽只读）----
+        self.textLayout.addWidget(StrongBodyLabel("MCP 配置（已包含访问令牌）", self))
+        self.code_edit = PlainTextEdit(self)
+        self.code_edit.setReadOnly(True)
+        self.code_edit.setPlainText(self._json_text)
+        self.code_edit.setFont(QFont("Consolas", 10))
+        self.code_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.code_edit.setMinimumHeight(205)
+        self.code_edit.setMaximumHeight(225)
+        self.textLayout.addWidget(self.code_edit)
+
+        copy_row = QHBoxLayout()
+        copy_row.setContentsMargins(0, 0, 0, 0)
+        copy_row.setSpacing(8)
+        copy_hint = CaptionLabel("配置含访问令牌，请勿分享给他人。", self)
+        copy_row.addWidget(copy_hint, 1)
+        self.copy_btn = PrimaryPushButton(
+            FluentIcon.COPY, "复制 MCP 配置", self)
+        self.copy_btn.setFixedHeight(32)
+        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_btn.clicked.connect(self._on_copy)
+        copy_row.addWidget(self.copy_btn)
+        copy_row_w = QWidget(self)
+        copy_row_w.setFixedHeight(34)
+        copy_row_w.setLayout(copy_row)
+        self.textLayout.addWidget(copy_row_w)
+
+        self._copy_timer = QTimer(self)
+        self._copy_timer.setSingleShot(True)
+        self._copy_timer.setInterval(1800)
+        self._copy_timer.timeout.connect(self._reset_copy_button)
+
+        # qfluentwidgets Dialog 在 __init__ 里把尺寸锁成 240x192（宽高都固定），
+        # 仅 setMinimumHeight 会被旧的 max height 压住导致布局挤压重叠；
+        # 这里按内容一次性设置最终固定尺寸（浅色/深色与常见 768p 屏幕均能容纳）。
+        self.setFixedSize(720, 665)
+
+    @staticmethod
+    def _make_status_row(parent, icon, title, text):
+        row = QWidget(parent)
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        icon_w = IconWidget(icon.icon(), row)
+        icon_w.setFixedSize(16, 16)
+        lay.addWidget(icon_w, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(StrongBodyLabel(title, row), 0,
+                      Qt.AlignmentFlag.AlignVCenter)
+        lbl = CaptionLabel(text, row)
+        lbl.setWordWrap(False)
+        lay.addWidget(lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+        return row
+
+    def _on_copy(self):
+        try:
+            clip = QGuiApplication.clipboard()
+            if clip is None:
+                raise RuntimeError('剪贴板不可用')
+            clip.setText(self._json_text)
+        except Exception as e:
+            log.warning("复制 MCP 配置失败: %s", e)
+            return
+        log.info("已复制 MCP 配置")
+        self.copy_btn.setText("已复制")
+        self.copy_btn.setIcon(FluentIcon.COMPLETED)
+        self._copy_timer.start()
+
+    def _reset_copy_button(self):
+        try:
+            self.copy_btn.setText("复制 MCP 配置")
+            self.copy_btn.setIcon(FluentIcon.COPY)
+        except Exception:
+            pass
 
 
 class AIExperimentInfoDialog(Dialog):
