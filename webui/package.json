@@ -1,6 +1,6 @@
 {
   "name": "physchem-digitizerp-webui",
-  "version": "2.1.5",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "PhysChem-DigitizerP-Core 浏览器仪表盘（Vue 3 + WinUIonWeb）",

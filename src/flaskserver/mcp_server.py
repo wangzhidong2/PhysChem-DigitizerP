@@ -63,7 +63,7 @@ redirect_logs_to_stderr()
 
 
 SERVER_NAME = 'physchem-digitizer'
-SERVER_VERSION = '2.1.5'
+SERVER_VERSION = '2.2.0'
 
 if LATEST_PROTOCOL_VERSION < '2026-07-28':  # 字符串比较对 ISO 日期有效
     print('[mcp] 警告：当前 mcp SDK 最高支持 %s，低于 2026-07-28；'
