@@ -318,6 +318,13 @@ class FlaskServerPlugin:
         token = secrets.token_urlsafe(24)
         if self._app_cfg is not None:
             self._app_cfg.serverToken.value = token
+            # ConfigItem.value 的 setter 只改内存不落盘，这里必须显式保存；
+            # 否则重启后旧 token 会重新生效，而每次启动又会换成新 token。
+            try:
+                self._app_cfg.save()
+            except Exception as e:
+                if log:
+                    log.warning('保存局域网访问密钥失败: %s', e)
         if log:
             log.info('数据接口密钥已重新生成')
         return token

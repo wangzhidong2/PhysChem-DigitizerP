@@ -116,13 +116,23 @@ class ServerController:
         self.app = None
         self.httpd = None
         self._thread = None
+        self._host = '127.0.0.1'
         self._lock = threading.Lock()
 
     def _make_app(self, allow_lan):
-        """按当前配置重建 app。局域网开且鉴权开但无令牌时自动生成。"""
+        """按当前配置重建 app。局域网开且鉴权开但无令牌时自动生成并记住。
+
+        生成的令牌写入 ``self.base_token``，之后反复开关局域网访问都复用它，
+        不会每次重建 app 都换一枚新密钥（否则已打开的链接/扫码立即失效）。
+        """
         token = self.base_token
         if allow_lan and self.enable_auth and not token:
-            token = secrets.token_hex(8)
+            token = secrets.token_urlsafe(24)
+            self.base_token = token
+            print('[headless] 已生成局域网访问密钥：%s' % token)
+            ip = self.server_mod.lan_ip() or '<本机IP>'
+            print('[headless] 局域网设备访问：http://%s:%d/?token=%s'
+                  % (ip, self.port, token))
         if not allow_lan or not self.enable_auth:
             token = ''
         app = self.server_mod.build_app(
@@ -142,10 +152,16 @@ class ServerController:
     def start(self, host):
         """首次启动：建 app + 绑定 + 后台线程。返回 (ok, msg)。"""
         with self._lock:
+            old_app, old_allow = self.app, self.allow_lan
+            # 监听地址决定是否处于局域网模式；不能沿用 __init__ 里恒为
+            # False 的旧值，否则以 0.0.0.0 启动时 token 会被清空。
+            self.allow_lan = host not in ('127.0.0.1', 'localhost', '::1')
             self._make_app(self.allow_lan)
             try:
                 self.httpd = self._bind(host)
             except Exception as e:
+                self.app = old_app
+                self.allow_lan = old_allow
                 return False, '绑定 %s:%d 失败：%s' % (host, self.port, e)
             self._thread = threading.Thread(
                 target=self.httpd.serve_forever,
@@ -155,30 +171,62 @@ class ServerController:
             return True, 'http://%s:%d' % (
                 '127.0.0.1' if host in ('0.0.0.0', '') else host, self.port)
 
+    @staticmethod
+    def _shutdown_httpd(httpd, thread=None):
+        """彻底停止一个 HTTP 服务：结束 accept 循环、关闭监听 socket、等待线程。"""
+        if httpd is None:
+            return
+        try:
+            httpd.shutdown()
+        except Exception:
+            pass
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+        if thread is not None and thread is not threading.current_thread():
+            try:
+                thread.join(2.0)
+            except Exception:
+                pass
+
     def set_lan_access(self, enabled):
-        """开/关局域网：停旧服务 → 重建 app → 重绑 0.0.0.0 / 127.0.0.1。"""
+        """开/关局域网：停旧服务并释放端口 → 重建 app → 重绑 0.0.0.0 / 127.0.0.1。"""
         if not isinstance(enabled, bool):
             return False, 'lan_access 必须是布尔值'
         with self._lock:
             if enabled == self.allow_lan:
                 return True, '局域网访问已是%s状态' % ('开启' if enabled else '关闭')
             old = self.httpd
+            old_thread = self._thread
+            old_host = getattr(self, '_host', '127.0.0.1')
             old_app = self.app
+            old_allow = self.allow_lan
             host = '0.0.0.0' if enabled else '127.0.0.1'
-            # 先建新 app（拿新 token），再停旧服务，尽量缩短空窗
+            # 必须先停旧监听（shutdown + server_close + join），释放同端口的
+            # socket 后再绑定新地址；否则 Linux/macOS 会 EADDRINUSE。
+            # 令牌在 _make_app 内复用 self.base_token，不会因重绑而变化。
+            self._shutdown_httpd(old, old_thread)
+            self.httpd = None
+            self._thread = None
             self._make_app(enabled)
             try:
                 new_httpd = self._bind(host)
             except Exception as e:
-                # 回滚：恢复旧 app 与旧监听
+                # 回滚：恢复旧 app / allow_lan，并按旧地址重新绑定
                 self.app = old_app
-                self.allow_lan = not enabled
+                self.allow_lan = old_allow
+                try:
+                    rollback = self._bind(old_host)
+                except Exception as e2:
+                    return False, '重绑失败：%s（回滚也失败：%s）' % (e, e2)
+                self.httpd = rollback
+                self._thread = threading.Thread(
+                    target=rollback.serve_forever,
+                    kwargs={'poll_interval': 0.5}, daemon=True, name='headless-http')
+                self._thread.start()
+                self._host = old_host
                 return False, '重绑失败：%s' % e
-            try:
-                if old is not None:
-                    old.shutdown()
-            except Exception:
-                pass
             self.httpd = new_httpd
             self._thread = threading.Thread(
                 target=new_httpd.serve_forever,
@@ -188,15 +236,15 @@ class ServerController:
             return True, '局域网访问已%s' % ('开启' if enabled else '关闭')
 
     def stop(self):
-        try:
-            if self.httpd is not None:
-                self.httpd.shutdown()
-        except Exception:
-            pass
+        with self._lock:
+            self._shutdown_httpd(self.httpd, self._thread)
+            self.httpd = None
+            self._thread = None
 
     def regen_token(self):
-        """重生令牌：更新 app._token（含重绑后的新 app），打印到终端。"""
-        new = secrets.token_hex(8)
+        """重生令牌：同步 base_token（后续开关局域网继续沿用）并打印到终端。"""
+        new = secrets.token_urlsafe(24)
+        self.base_token = new
         if self.app is not None:
             self.app._token = new
         ip = self.server_mod.lan_ip() or '<本机IP>'

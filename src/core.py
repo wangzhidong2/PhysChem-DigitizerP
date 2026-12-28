@@ -20,6 +20,7 @@ core.py — PhysChem-DigitizerP 公共内核
 import os
 import sys
 import json
+import re
 import time
 import random
 import logging
@@ -57,6 +58,13 @@ BAUD_RATE_PRESETS = (9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
 DEFAULT_BAUDRATE = 115200
 BAUDRATE_MIN = 300
 BAUDRATE_MAX = 4000000
+
+#: update_channel 接受的采样间隔范围（毫秒）；桌面采样率框最大允许 10000ms
+SAMPLE_INTERVAL_MIN_MS = 10
+SAMPLE_INTERVAL_MAX_MS = 10000
+
+#: 通道颜色统一用 #RRGGBB（网页颜色选择器/桌面 QColor.name() 都是此格式）
+_HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 
 
 def normalize_baudrate(value, default=DEFAULT_BAUDRATE):
@@ -1134,35 +1142,112 @@ class SensorKernel:
         self._publish(EVENT_CHANNELS_CHANGED)
         return ch
 
+    #: update_channel 允许修改的字段（展示/连接相关）。
+    #: 校准、量程、零点等物理参数必须走各内核的 set_parameter()/专有命令，
+    #: 内部状态字段（connected/thread/id/数据列表等）一律不开放。
+    CHANNEL_UPDATE_FIELDS = ('name', 'color', 'mode', 'port',
+                             'baudrate', 'sample_interval_ms', 'visible')
+
+    def _normalize_channel_updates(self, ch, fields):
+        """校验并归一化 update_channel 字段；任何非法字段抛 ValueError。"""
+        if not isinstance(fields, dict):
+            raise ValueError('fields 必须是对象')
+        unknown = [k for k in fields if k not in self.CHANNEL_UPDATE_FIELDS]
+        if unknown:
+            raise ValueError('不支持更新的字段: %s' % ', '.join(map(str, unknown)))
+        out = {}
+        if 'name' in fields:
+            raw = fields['name']
+            if raw is not None and not isinstance(raw, str):
+                raise ValueError('通道名称必须是字符串')
+            out['name'] = ((raw or '').strip()
+                           or getattr(ch, 'default_name', None) or ch.name)
+        if 'color' in fields:
+            raw = fields['color']
+            color = raw.strip() if isinstance(raw, str) else ''
+            if not _HEX_COLOR_RE.match(color):
+                raise ValueError('通道颜色必须是 #RRGGBB: %r' % (raw,))
+            out['color'] = color
+        if 'mode' in fields:
+            raw = fields['mode']
+            if not isinstance(raw, str):
+                raise ValueError('连接方式必须是字符串: %r' % (raw,))
+            raw = raw.strip()
+            if raw in ('模拟器', 'simulator'):
+                out['mode'] = 'simulator'
+            elif raw in ('串口', 'serial', '有线串口'):
+                out['mode'] = 'serial'
+            else:
+                raise ValueError('连接方式只能是 serial 或 simulator: %r'
+                                 % (fields['mode'],))
+        if 'port' in fields:
+            raw = fields['port']
+            if raw is not None and not isinstance(raw, str):
+                raise ValueError('串口名必须是字符串: %r' % (raw,))
+            out['port'] = (raw or '').strip()
+        if 'baudrate' in fields:
+            raw = fields['baudrate']
+            if isinstance(raw, bool):
+                raise ValueError('波特率必须是整数')
+            try:
+                if isinstance(raw, str):
+                    baud = int(raw.strip())
+                elif isinstance(raw, float):
+                    if not raw.is_integer():
+                        raise ValueError
+                    baud = int(raw)
+                else:
+                    baud = int(raw)
+            except (TypeError, ValueError):
+                raise ValueError('波特率必须是整数: %r' % (raw,))
+            if not BAUDRATE_MIN <= baud <= BAUDRATE_MAX:
+                raise ValueError('波特率应在 %d~%d 之间: %d'
+                                 % (BAUDRATE_MIN, BAUDRATE_MAX, baud))
+            out['baudrate'] = baud
+        if 'sample_interval_ms' in fields:
+            raw = fields['sample_interval_ms']
+            if isinstance(raw, bool):
+                raise ValueError('采样间隔必须是整数毫秒')
+            try:
+                if isinstance(raw, str):
+                    ms = int(raw.strip())
+                elif isinstance(raw, float):
+                    if not raw.is_integer():
+                        raise ValueError
+                    ms = int(raw)
+                else:
+                    ms = int(raw)
+            except (TypeError, ValueError):
+                raise ValueError('采样间隔必须是整数毫秒: %r' % (raw,))
+            if not SAMPLE_INTERVAL_MIN_MS <= ms <= SAMPLE_INTERVAL_MAX_MS:
+                raise ValueError('采样间隔应在 %d~%d ms 之间: %d'
+                                 % (SAMPLE_INTERVAL_MIN_MS,
+                                    SAMPLE_INTERVAL_MAX_MS, ms))
+            out['sample_interval_ms'] = ms
+        if 'visible' in fields:
+            out['visible'] = self._as_bool(fields['visible'])
+        return out
+
     def update_channel(self, cid, **fields):
         ch = self.get_channel(cid)
         if ch is None:
             return False
+        # 先完整校验/归一化，非法输入不产生任何副作用
+        normalized = self._normalize_channel_updates(ch, fields)
         # 换连接方式必须先断开旧传输：否则界面显示「模拟器」、通道却仍在读串口，
         # 串口占用表也不会释放（网页端 / MCP 会一直看到「已被占用」）。
-        if 'mode' in fields:
-            raw = str(fields['mode']).strip()
-            if raw in ('模拟器', 'simulator'):
-                norm = 'simulator'
-            elif raw in ('串口', 'serial', '有线串口'):
-                norm = 'serial'
-            else:
-                norm = raw
-            if norm != str(getattr(ch, 'mode', '')):
-                if getattr(ch, 'connected', False):
-                    self.disconnect(cid)
-            fields['mode'] = norm
-        if 'baudrate' in fields:
-            new_baud = normalize_baudrate(
-                fields['baudrate'], getattr(ch, 'baudrate', DEFAULT_BAUDRATE))
-            fields['baudrate'] = new_baud
-            # 改波特率后原串口仍按旧速率打开：先断开，由调用方决定是否重连
-            if (new_baud != getattr(ch, 'baudrate', DEFAULT_BAUDRATE)
-                    and getattr(ch, 'connected', False)):
-                self.disconnect(cid)
-        for k, v in fields.items():
-            if hasattr(ch, k):
-                setattr(ch, k, v)
+        if ('mode' in normalized
+                and normalized['mode'] != str(getattr(ch, 'mode', ''))
+                and getattr(ch, 'connected', False)):
+            self.disconnect(cid)
+        # 改波特率后原串口仍按旧速率打开：先断开，由调用方决定是否重连
+        if ('baudrate' in normalized
+                and normalized['baudrate'] != getattr(
+                    ch, 'baudrate', DEFAULT_BAUDRATE)
+                and getattr(ch, 'connected', False)):
+            self.disconnect(cid)
+        for k, v in normalized.items():
+            setattr(ch, k, v)
         self.save_config()
         self._publish(EVENT_CHANNELS_CHANGED, cid)
         return True

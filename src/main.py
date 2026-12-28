@@ -2001,7 +2001,6 @@ class HomePageWidget(QWidget):
             # 让局域网一开就有可用令牌：钩子会把令牌生成并写进配置，
             # 避免「开了局域网但鉴权行还没密钥」的空档
             self._ensure_lan_token()
-        app_cfg.serverLanAccess.value = bool(checked)
         # 重启服务以重新绑定网卡；期间禁用相关开关防连点
         self._restart_busy = True
         switches = (self._sw_server, self._sw_lan, self._sw_auth,
@@ -2010,7 +2009,9 @@ class HomePageWidget(QWidget):
             sw.setEnabled(False)
         if self._data_plugin.is_running():
             # 统一走插件的 set_lan_access：与网页端共用同一条串行通道
-            # （内部有防抢占锁 + 失败回滚），不要在这里自己 stop/start
+            # （内部有防抢占锁 + 失败回滚），不要在这里自己 stop/start。
+            # 也不能在调用前预写 app_cfg.serverLanAccess：插件靠它取
+            # 「旧值」做失败回滚，提前写成新值会让回滚按新配置重绑。
             ok, msg = self._data_plugin.set_lan_access(bool(checked))
             if not ok:
                 InfoBar.error(title="切换失败", content=msg, duration=3000,
@@ -2019,6 +2020,9 @@ class HomePageWidget(QWidget):
                 self._sw_lan.blockSignals(True)
                 self._sw_lan.setChecked(bool(app_cfg.serverLanAccess.value))
                 self._sw_lan.blockSignals(False)
+        else:
+            # 服务未运行：只保存配置，下次启动按它绑定网卡
+            qconfig.set(app_cfg.serverLanAccess, bool(checked))
         self._restart_busy = False
         for sw in switches:
             sw.setEnabled(True)
