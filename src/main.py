@@ -4939,6 +4939,12 @@ def main():
     _install_qt_warning_filter()
     setup_logging()          # 按 app_config.json 初始化运行日志（默认静默）
     app = QApplication(sys.argv)
+    # 触摸屏适配：单指拖动滚动容器执行滚动手势（不改布局与控件尺寸）
+    try:
+        from touch_scroll import install_touch_scroll
+        install_touch_scroll(app)
+    except Exception as e:
+        log.warning("安装触摸滚动支持失败: %s", e)
     # 恢复上次主题模式（QFluentWidgets.ThemeMode，存于 app_config.json）：
     # 必须在任何 Fluent 组件创建之前执行，否则配置与组件样式不一致
     # （配置深色 + 组件浅色的混合界面，issue #13）
