@@ -1,15 +1,6 @@
 # Copyright (c) 2026 wangzhidong2
 # SPDX-License-Identifier: GPL-3.0-only
 
-# === MODULE META ===
-# key: current_sensor
-# icon: A
-# name: 电流传感器
-# category: physics
-# class: CurrentSensorWidget
-# kernel: _kernel_current:CurrentKernel
-# ===================
-
 # -*- coding: utf-8 -*-
 """电流传感器模块 — ACS712 霍尔电流传感器，支持 5A/20A/30A 量程切换、AC/DC 测量与零点校准。
 

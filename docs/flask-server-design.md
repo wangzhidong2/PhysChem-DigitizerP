@@ -87,7 +87,7 @@ PhysChem-DigitizerP/
     ├── core.py                       ← 新增 DataService（数据与控制总线）+ 配置项
     ├── sensors/                      ← 六个模块各加 api_snapshot() / api_command()
     └── flaskserver/                  ← 插件目录（整个删掉 → 程序毫无影响）
-        ├── __init__.py               ← 识别区 + available() + Plugin 类（生命周期）
+        ├── __init__.py               ← PLUGIN 声明 + available() + Plugin 类（生命周期）
         ├── server.py                 ← Flask app、路由、token 校验、静态托管、后台线程
         ├── web/                      ← 前端构建产物（源码见仓库根 webui/，由 Vite 生成）
         │   ├── index.html
@@ -191,21 +191,43 @@ def build_app(service, token, allow_lan, enable_cors):
 
 ### 6.1 发现规则
 
-`main.py` 扫描**其自身所在目录（`./src/`）下的一级子目录**，满足两条即视为插件：
+`module_loader.load_plugins(app_dir)` 扫描**`main.py` 所在目录（`./src/`）下的一级子目录**，满足两条即视为插件：
 
 1. 目录内有 `__init__.py`
-2. `__init__.py` 前 50 行内含识别区
+2. `__init__.py` 顶层声明了 `PLUGIN = PluginSpec(...)`（旧的 `PLUGIN META` 注释识别区仅作兼容兜底）
 
 ```python
-# === PLUGIN META ===
-# name: flaskserver
-# desc: 实验数据 HTTP 接口（AI Agent / 浏览器仪表盘）
-# class: FlaskServerPlugin
-# requires: flask
-# ===================
+from core import (
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='flaskserver',
+    name='flaskserver',
+    description='浏览器仪表盘与 REST 接口',
+    version='2.2.0',
+    icon='API',
+    category='plugin',
+    kind='plugin',
+    kernel='FlaskServerPlugin',          # 入口类名
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=False),
+        home=HomePlacement(
+            show=True, slot='rail', group='core', order=90,
+            title='数据接口', icon='IOT',
+            builder='ui_home.py:build_card'),
+        settings=SettingsPlacement(
+            show=True, title='数据接口', section='data_api', order=40,
+            builder='ui_settings.py:build_group'),
+        webui=WebPlacement(show=True),
+        mcp=McpPlacement(show=True),
+    ),
+)
 ```
 
-复用 `sensors/` 已有的"识别区 + 前 50 行"思路；`docs/`、`sensors/`、`.venv/` 因无识别区被自然跳过。
+`PluginSpec` 同时声明侧边栏/主页/设置等 GUI 位置；`builder` 指向的界面文件只在桌面 GUI 中懒加载，
+插件入口与无头模式不会 import Qt。`docs/`、`sensors/`、`.venv/` 因无 `__init__.py` + `PLUGIN` 声明被自然跳过。
 
 ### 6.2 加载方式（关键）
 

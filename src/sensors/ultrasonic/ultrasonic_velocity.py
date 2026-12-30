@@ -1,16 +1,6 @@
 # Copyright (c) 2026 wangzhidong2
 # SPDX-License-Identifier: GPL-3.0-only
 
-# === MODULE META ===
-# key: ultrasonic_velocity
-# icon: v
-# icon_file: icon_velocity.svg
-# name: 超声波速度
-# category: physics
-# class: UltrasonicVelocityWidget
-# kernel: _kernel_velocity:VelocityKernel
-# ===================
-
 # -*- coding: utf-8 -*-
 """超声波速度传感器模块 — 回声定位法测量物体速度。
 

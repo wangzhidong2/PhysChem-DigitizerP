@@ -1,16 +1,6 @@
 # Copyright (c) 2026 wangzhidong2
 # SPDX-License-Identifier: GPL-3.0-only
 
-# === MODULE META ===
-# key: temperature_sensor
-# icon: T
-# icon_file: icon.svg
-# name: 温度传感器
-# category: physics
-# class: TemperatureSensorWidget
-# kernel: _kernel_temperature:TemperatureKernel
-# ===================
-
 # -*- coding: utf-8 -*-
 """DS18B20 温度传感器模块 — 单总线数字温度测量。
 

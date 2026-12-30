@@ -397,7 +397,7 @@ class HttpBackend(Backend):
 class LocalBackend(Backend):
     """进程内直连内核：不经过 Flask、不依赖 Qt/PySide6。
 
-    只加载 `_kernel*.py` 与模块文件头的 MODULE META，**不 import View
+    只加载 `_kernel*.py` 的内核类与 PLUGIN 声明，**不 import View
     文件**（那些依赖 PySide6），因此可在服务器/CI 中运行。
     """
 
@@ -436,7 +436,7 @@ class LocalBackend(Backend):
                 sensors_dir=self._dir, log_enabled=self._log_enabled)
         except RuntimeError as e:
             raise BackendError('no_modules', str(e),
-                               hint='确认 PCD_SENSORS_DIR 下有含 "# kernel:" 的模块文件')
+                               hint='确认 PCD_SENSORS_DIR 下有含 PLUGIN 声明的 _kernel*.py')
 
     # ---- 接口 ----
     def _owners_uncached(self):

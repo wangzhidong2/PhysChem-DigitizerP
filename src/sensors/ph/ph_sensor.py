@@ -1,15 +1,6 @@
 # Copyright (c) 2026 wangzhidong2
 # SPDX-License-Identifier: GPL-3.0-only
 
-# === MODULE META ===
-# key: ph_sensor
-# icon: pH
-# name: pH传感器
-# category: chemistry
-# class: PhSensorWidget
-# kernel: _kernel:PhKernel
-# ===================
-
 # -*- coding: utf-8 -*-
 """pH 传感器模块 — 测量溶液酸碱度（SEN0161）。
 

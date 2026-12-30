@@ -42,6 +42,7 @@ PLUGIN = PluginSpec(
     icon_file='icon.svg',
     category='chemistry',
     view='demo_sensor.py:DemoSensorWidget',
+    search_aliases=('demo', '模拟', '测试模块'),
     ui=UiSpec(
         sidebar=SidebarPlacement(show=True, position='bottom', order=15,
                                  label='模拟实验'),
@@ -255,6 +256,7 @@ def headless_checks(sensors_dir):
     assert spec.ui.home.show and spec.ui.home.slot == 'grid'
     assert spec.ui.settings.show and spec.ui.settings.order == 35
     assert spec.ui.settings.builder == '_ui_settings.py:build_group'
+    assert spec.search_aliases == ('demo', '模拟', '测试模块')
     assert (ids.index('current_sensor') < ids.index('demo_sensor')
             < ids.index('electronics_sensor')), ids
     assert 'PySide6' not in sys.modules, '无头发现阶段不应导入 PySide6'
@@ -334,6 +336,17 @@ def gui_checks(app_dir, shot_dir=None):
                 'order=15 应排在 pH(order=40) 之前'
         assert tile.isVisible(), '主页磁贴不可见'
         print('[PASS] 主页磁贴: 描述/图标/化学分组/order 排序')
+
+        # 搜索别名来自内核声明：demo 只命中模拟模块；真实模块的 HX711 命中 3 个模块
+        home._apply_search_filter('demo')
+        assert tile.isVisible(), '内核声明的 search_aliases 未参与搜索'
+        assert all(not t.isVisible() for n, t in home._tiles.items()
+                   if n != '模拟传感器')
+        home._apply_search_filter('HX711')
+        visible = {n for n, t in home._tiles.items() if t.isVisible()}
+        assert {'力传感器', '电学综合', '电压传感器'} <= visible, visible
+        home._apply_search_filter('')
+        print('[PASS] 主页搜索别名来自 PLUGIN.search_aliases')
 
         window.switchTo(home)
         pump(500)

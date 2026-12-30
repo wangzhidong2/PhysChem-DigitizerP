@@ -1,16 +1,6 @@
 # Copyright (c) 2026 wangzhidong2
 # SPDX-License-Identifier: GPL-3.0-only
 
-# === MODULE META ===
-# key: ultrasonic_displacement
-# icon: x
-# icon_file: icon.svg
-# name: 超声波位移
-# category: physics
-# class: UltrasonicWidget
-# kernel: _kernel_displacement:DisplacementKernel
-# ===================
-
 # -*- coding: utf-8 -*-
 """超声波位移传感器模块 — 测量物体位移和运动轨迹。
 

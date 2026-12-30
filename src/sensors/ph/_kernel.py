@@ -22,6 +22,7 @@ PLUGIN = PluginSpec(
     name='pH传感器',
     description='测量溶液酸碱度',
     icon='pH',
+    search_aliases=('ph', '酸碱度', '酸碱', 'acidity', '溶液'),
     category='chemistry',
     view='ph_sensor.py:PhSensorWidget',
     ui=UiSpec(

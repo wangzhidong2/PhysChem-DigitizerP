@@ -147,7 +147,8 @@ class PluginSpec:
     category: str = 'physics'
     kind: str = 'sensor'           # sensor / plugin
     view: str = ''                 # "xxx.py:WidgetClass"（相对内核目录）
-    kernel: str = ''               # 仅兼容旧 META；内核文件里通常不需要填
+    kernel: str = ''               # 插件入口类名（兼容旧 META）；内核文件里通常不需要填
+    search_aliases: tuple = ()     # 主页搜索别名（英文/型号/同义词），由内核声明
     ui: UiSpec = field(default_factory=UiSpec)
 
     def __post_init__(self):
@@ -163,6 +164,11 @@ class PluginSpec:
         self.kind = str(self.kind or 'sensor')
         self.view = str(self.view or '')
         self.kernel = str(self.kernel or '')
+        aliases = self.search_aliases or ()
+        if isinstance(aliases, str):
+            aliases = (aliases,)
+        self.search_aliases = tuple(
+            str(a).strip() for a in aliases if str(a).strip())
         if not isinstance(self.ui, UiSpec):
             raise ValueError('PluginSpec.ui 必须是 UiSpec')
         # 归一化侧边栏位置

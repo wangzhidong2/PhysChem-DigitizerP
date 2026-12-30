@@ -1,15 +1,6 @@
 # Copyright (c) 2026 wangzhidong2
 # SPDX-License-Identifier: GPL-3.0-only
 
-# === MODULE META ===
-# key: electronics_sensor
-# icon: E
-# name: 电学综合
-# category: physics
-# class: ElectronicsSensorWidget
-# kernel: _kernel_electronics:ElectronicsKernel
-# ===================
-
 # -*- coding: utf-8 -*-
 """电学综合模块 — 电压源与电流源各自独立连接/校准，派生 R、P、W、Q。
 

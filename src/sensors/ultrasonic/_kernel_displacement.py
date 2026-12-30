@@ -23,6 +23,7 @@ PLUGIN = PluginSpec(
     name='超声波位移',
     description='测量物体位移和运动轨迹',
     icon='x',
+    search_aliases=('displacement', 'ultrasonic', 'HC-SR04', '距离', '位移', '回波'),
     icon_file='icon.svg',
     category='physics',
     view='ultrasonic_displacement.py:UltrasonicWidget',

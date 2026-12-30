@@ -4,13 +4,6 @@ flaskserver — 实验数据 HTTP 接口插件（传输层）
 
 把 core.KernelRegistry 的能力翻译成 HTTP 端点，供 AI Agent / 浏览器仪表盘使用。
 本插件不含业务逻辑、不持有数据：删掉整个目录，主程序行为完全不变。
-
-# === PLUGIN META ===
-# name: flaskserver
-# desc: 实验数据 HTTP 接口（AI Agent / 浏览器仪表盘）
-# class: FlaskServerPlugin
-# requires: flask
-# ===================
 """
 
 import os
@@ -31,6 +24,7 @@ PLUGIN = PluginSpec(
     icon='API',
     category='plugin',
     kind='plugin',
+    kernel='FlaskServerPlugin',
     ui=UiSpec(
         sidebar=SidebarPlacement(show=False),
         home=HomePlacement(

@@ -27,6 +27,7 @@ PLUGIN = PluginSpec(
     name='电流传感器',
     description='ADC 原始数据采集',
     icon='A',
+    search_aliases=('current', 'ACS712', 'ADC', '电流采集'),
     category='physics',
     view='current_sensor.py:CurrentSensorWidget',
     ui=UiSpec(

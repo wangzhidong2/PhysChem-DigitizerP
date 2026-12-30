@@ -1,15 +1,6 @@
 # Copyright (c) 2026 wangzhidong2
 # SPDX-License-Identifier: GPL-3.0-only
 
-# === MODULE META ===
-# key: voltage_sensor
-# icon: V
-# name: 电压传感器
-# category: physics
-# class: VoltageSensorWidget
-# kernel: _kernel_voltage:VoltageKernel
-# ===================
-
 # -*- coding: utf-8 -*-
 """电压传感器模块 — ADC 电压采集与分压电路换算，支持 ESP32 ADC 与 HX711 24位模式"""
 

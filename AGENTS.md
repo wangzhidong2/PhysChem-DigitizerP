@@ -48,26 +48,84 @@ cli.py          终端命令行：HTTP 客户端 + 进程内控制台，纯标�
 
 在 `./src/sensors/` 下新建目录，放入上位机 `.py`（英文蛇形命名，如 `temperature_sensor.py`）与固件——**固件必须放在与其同名的 sketch 子目录**（`temperature_sensor/temperature_sensor.ino`），Arduino IDE 才能直接打开编译。
 
-### 2.2 在 `.py` 文件头写识别区
+### 2.2 在内核文件里写 `PLUGIN = PluginSpec(...)` 声明
+
+模块元数据与 GUI 位置统一在内核文件（纯 Python）里声明，不再在 View 文件头写
+`MODULE META`：
 
 ```python
-# === MODULE META ===
-# icon: T
-# name: 温度传感器
-# category: physics
-# class: TemperatureSensorWidget
-# ===================
+from core import (
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='temperature_sensor',
+    name='温度传感器',
+    description='DS18B20 温度采集与换算',
+    icon='T',
+    icon_file='icon.svg',
+    category='physics',
+    view='temperature_sensor.py:TemperatureSensorWidget',
+    search_aliases=('temperature', 'DS18B20', '测温', '温度计', '1-Wire'),
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=50),
+        home=HomePlacement(show=True, group='physics', order=50),
+        settings=SettingsPlacement(show=False),
+        webui=WebPlacement(show=True, order=50),
+        mcp=McpPlacement(show=True),
+    ),
+)
 ```
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `icon` | 是 | 图标文字，经 `make_text_icon()` 渲染成侧边栏图标（如 `V` / `pH` / `A`） |
-| `name` | 是 | 模块显示名，用于侧边栏与主页磁贴 |
-| `category` | 是 | `physics` 或 `chemistry`，决定主页分组 |
-| `class` | 是 | 主类名，须继承 `QWidget` |
-| `kernel` | 是 | 同目录内核文件与类，如 `_kernel_ph:PhKernel`；格式 `文件:类名` |
+| `id` | 是 | 稳定模块 key（REST/MCP/CLI 用），如 `ph_sensor` |
+| `name` | 是 | 显示名，用于侧边栏、主页磁贴与设置分组标题 |
+| `description` | 否 | 说明文字，用于主页磁贴描述/搜索 |
+| `icon` / `icon_file` | 否 | 文字回退图标与 `assets/` 下 SVG 文件名 |
+| `category` | 否 | `physics` 或 `chemistry`，决定主页默认分组 |
+| `view` | 是 | View 文件与类名，格式 `文件.py:类名`（相对内核目录） |
+| `search_aliases` | 否 | 主页搜索别名（英文/型号/同义词） |
+| `ui` | 是 | `UiSpec`：`sidebar` / `home` / `settings` / `webui` / `mcp` 放置声明 |
 
-**格式严格**：字段名、冒号、空格写错会导致模块加载失败（`importlib` 动态加载依赖此格式）。
+`ui` 内各放置声明的字段与含义：
+
+| 声明 | 字段 | 说明 |
+|------|------|------|
+| `SidebarPlacement` | `show` / `position` / `order` / `label` | 侧边栏入口；`position` 为 `top`（默认）或 `bottom`，同区域按 `order` 升序；`label` 留空用 `name` |
+| `HomePlacement` | `show` / `slot` / `group` / `order` / `description` / `title` / `icon` / `builder` | `slot='grid'`（默认）生成主页左栏磁贴；`slot='rail'` 生成主页右栏插件卡片，需要 `builder` |
+| `SettingsPlacement` | `show` / `title` / `section` / `order` / `builder` | `show=True` 时在设置页追加一个分组，按 `order` 与核心设置分组统一排序 |
+| `WebPlacement` | `show` / `order` | 网页仪表盘/外部接口的可见性与顺序声明 |
+| `McpPlacement` | `show` | 是否向 MCP 暴露该模块 |
+
+GUI 插件 builder 约定（`builder='相对路径.py:函数名'`，相对 `base_dir` 解析；传感器为模块目录，
+系统插件为插件目录）：
+
+```python
+# 设置页分组 builder：返回一个控件（通常是 SettingCardGroup）
+def build_group(parent, ctx=None):
+    group = SettingCardGroup(ctx['plugin_spec'].settings_title, parent)
+    group.addSettingCard(SettingCard(FIF.SETTING, '示例项', '说明', None))
+    return group
+
+# 主页右栏卡片 builder：返回一个控件（通常是 core_ui.FluentCard 子类）
+def build_card(parent=None, ctx=None):
+    return MyRailCard(parent=parent)
+```
+
+- builder 文件只在 GUI 真正构建界面时由 `module_loader.load_ui_builder()` 懒加载；内核文件与
+  无头模式（headless / MCP local / CI）**禁止** import PySide6 或 qfluentwidgets。
+- builder 的 `ctx` 主要字段：`window`、`home_page`（仅 rail）、`app_cfg`、`log`、
+  `load_ui_builder`、`plugin`（系统插件实例；传感器为 `None`）、`plugin_spec`、
+  `home` / `settings`（对应的 Placement 对象）、`base_dir`。
+- 主页右栏卡片控件可选实现钩子：`autostart()`（主页启动时自动调用）与
+  `ensure_lan_token()`（开启局域网鉴权前调用）。
+- 系统插件（如 `src/flaskserver/__init__.py`）同样在入口声明 `PLUGIN = PluginSpec(...)`，
+  并把入口类名写进 `kernel` 字段；`ui.settings.builder` / `ui.home.builder` 只在 GUI
+  真正需要界面时加载，保证无头模式不 import Qt。
+- 旧 `MODULE META` / `PLUGIN META` 注释识别区仍由加载器兼容兜底，但仓库内现有与新增模块
+  必须使用内核 `PLUGIN` 声明，避免两份元数据漂移。
 
 ### 2.3 模块必须实现
 
@@ -189,7 +247,7 @@ uv run pyinstaller --noconfirm PhysChem-DigitizerP.spec
 - PyInstaller **必须用 onedir**（不是 onefile）：onefile 每次解压到临时目录，启动慢，且 `sensor_config.json` / `app_config.json` 无法跨次持久化。
 - 传感器模块由 `importlib` 按 `__file__` 相对路径动态加载，PyInstaller 静态分析发现不了，**必须在 spec 的 `datas` 里作为数据文件收集**。
 - `flaskserver/` 数据接口插件依赖 **`flask`（可选依赖）**，已在 `requirements.txt` / `pyproject.toml` 中列出。插件顶层**绝不** `import flask`，用 `importlib.util.find_spec` 延迟探测；未装时主页「数据接口」卡片灰显、不监听端口，主程序行为完全不变。打包时该目录同样整目录收集，并对 `flask` 做 `hiddenimports` 兜底（见 `PhysChem-DigitizerP.spec`）。
-- 无自动化测试、无 CI/CD、无 lint / 类型检查配置。`test_serial.py` 只是手动诊断工具。
+- 无 CI/CD、无 lint / 类型检查配置。`test_serial.py` 只是手动诊断工具；`tests/test_plugin_declarations.py` 是声明驱动渲染的离屏测试脚本（需已装依赖，Linux 加 `QT_QPA_PLATFORM=offscreen`）。
 
 ### 5.1 组件库内嵌（重要）
 

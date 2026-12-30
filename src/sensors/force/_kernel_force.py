@@ -27,6 +27,7 @@ PLUGIN = PluginSpec(
     name='力传感器',
     description='HX711 力/质量传感器测量',
     icon='F',
+    search_aliases=('force', 'HX711', '质量', '重量', '称重'),
     category='physics',
     view='force_sensor.py:ForceSensorWidget',
     ui=UiSpec(

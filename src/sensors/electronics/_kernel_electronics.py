@@ -32,6 +32,8 @@ PLUGIN = PluginSpec(
     name='电学综合',
     description='电压/电流同步采集，计算电阻与电功率',
     icon='E',
+    search_aliases=('electronics', '欧姆定律', '电阻', '电功率', '功率',
+                    'ohm', 'power', 'ACS712', 'ADS1115', 'HX711', '伏安'),
     category='physics',
     view='electronics_sensor.py:ElectronicsSensorWidget',
     ui=UiSpec(

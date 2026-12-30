@@ -246,6 +246,8 @@ src/
 
 ### 6.1 模块加载器改造
 
+> 注：最终实现已改用内核文件的 `PLUGIN = PluginSpec(...)` 声明（见 [AGENTS.md](../AGENTS.md) 与 `src/module_loader.py`），下文为当时的设计过程记录。
+
 当前加载器只认 `.py` 头部的 `MODULE META`，见 [`src/main.py`](../src/main.py) L341-L412。建议：
 
 1. 视图文件继续留在 `src/sensors/<device>/<name>.py`；

@@ -22,6 +22,7 @@ PLUGIN = PluginSpec(
     name='温度传感器',
     description='DS18B20 温度采集与换算',
     icon='T',
+    search_aliases=('temperature', 'DS18B20', '测温', '温度计', '1-Wire'),
     icon_file='icon.svg',
     category='physics',
     view='temperature_sensor.py:TemperatureSensorWidget',

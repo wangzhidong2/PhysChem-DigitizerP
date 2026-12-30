@@ -365,7 +365,7 @@ Windows 的路径写法、各客户端配置文件位置、以及更多错误处
 | `http`（默认） | Agent → MCP → HTTP → 运行中的上位机内核 | 桌面端开着，Agent 与桌面/网页共享同一份状态 |
 | `local` | Agent → MCP → 进程内 `KernelRegistry` | 无 GUI / 服务器 / CI；不需要 PySide6，也不需要 Flask |
 
-`local` 只加载各模块的 `_kernel*.py` 与文件头 `MODULE META`，**不 import View 文件**，
+`local` 只加载各模块 `_kernel*.py` 中的内核类与 `PLUGIN` 声明，**不 import View 文件**，
 因此在没有 PySide6 的机器上也能跑。它会独占串口，不要与桌面端同时连接同一台设备。
 
 #### 串口是独占资源：桌面端占着时，MCP 走 HTTP 而不是再开一次串口

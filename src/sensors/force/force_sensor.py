@@ -1,15 +1,6 @@
 # Copyright (c) 2026 wangzhidong2
 # SPDX-License-Identifier: GPL-3.0-only
 
-# === MODULE META ===
-# key: force_sensor
-# icon: F
-# name: 力传感器
-# category: physics
-# class: ForceSensorWidget
-# kernel: _kernel_force:ForceKernel
-# ===================
-
 # -*- coding: utf-8 -*-
 """力传感器模块 — HX711 力/质量传感器测量。
 

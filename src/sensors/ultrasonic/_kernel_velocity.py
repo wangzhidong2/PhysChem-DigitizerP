@@ -24,6 +24,7 @@ PLUGIN = PluginSpec(
     name='超声波速度',
     description='回声定位法测量物体速度',
     icon='v',
+    search_aliases=('velocity', 'ultrasonic', 'HC-SR04', '速度', '回声定位'),
     icon_file='icon_velocity.svg',
     category='physics',
     view='ultrasonic_velocity.py:UltrasonicVelocityWidget',

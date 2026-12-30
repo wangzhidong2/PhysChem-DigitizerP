@@ -27,6 +27,7 @@ PLUGIN = PluginSpec(
     name='电压传感器',
     description='ADC 电压采集与分压换算',
     icon='V',
+    search_aliases=('voltage', 'ADC', 'ADS1115', 'HX711', 'ESP32', '分压', '采集'),
     category='physics',
     view='voltage_sensor.py:VoltageSensorWidget',
     ui=UiSpec(

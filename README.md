@@ -450,7 +450,7 @@ PhysChem-DigitizerP/
             └── I_ACS712/I_ACS712.ino           # 双板分测：电流板（ACS712）
 ```
 
-> 模块加载机制、识别区格式与添加新模块的完整教程请参考 [AGENTS.md](AGENTS.md)。
+> 模块加载机制、内核 `PLUGIN` 声明格式与添加新模块的完整教程请参考 [AGENTS.md](AGENTS.md)。
 
 ## 6.使用方法
 
@@ -917,21 +917,67 @@ python ./src/test_serial.py
 
 新增传感器**无需修改 `./src/main.py`**，只需 2 步：
 
-1. 在 `./src/sensors/` 下新建子目录，放入 `.ino` 和 `.py`
-2. 在 `.py` 文件头写识别区：
+1. 在 `./src/sensors/` 下新建子目录，放入 `.ino`、View `.py` 与纯 Python 内核 `_kernel*.py`
+2. 在内核文件里声明 `PLUGIN = PluginSpec(...)`（元数据、侧边栏/主页/设置位置、搜索别名）：
 
 ```python
-# === MODULE META ===
-# icon: T
-# name: 温度传感器
-# category: physics          # physics 或 chemistry
-# class: TemperatureSensorWidget
-# ===================
+from core import (
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='temperature_sensor',
+    name='温度传感器',
+    description='DS18B20 温度采集与换算',
+    icon='T',
+    icon_file='icon.svg',
+    category='physics',
+    view='temperature_sensor.py:TemperatureSensorWidget',
+    search_aliases=('temperature', 'DS18B20', '测温'),
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=50),
+        home=HomePlacement(show=True, group='physics', order=50),
+        settings=SettingsPlacement(show=False),
+    ),
+)
 ```
 
 重启 `./src/main.py` 即自动出现在侧边栏 + 主页卡片 + 内容栈。
 
->  完整字段说明与注意事项请参考 [AGENTS.md](AGENTS.md)。
+GUI 位置全部由 `UiSpec` 声明驱动：
+
+| 声明 | 作用 |
+|------|------|
+| `SidebarPlacement(show, position='top'|'bottom', order=100, label='')` | 侧边栏入口与排序/位置 |
+| `HomePlacement(show, slot='grid'|'rail', group='', order=100, description='', title='', icon='', builder='')` | 主页左栏磁贴或右栏插件卡片；`rail` 必须提供 `builder` |
+| `SettingsPlacement(show, title='', section='', order=100, builder='')` | 设置页追加分组；`show=True` 时通过 `builder` 懒加载 `SettingCardGroup` |
+| `WebPlacement(show, order=100)` / `McpPlacement(show=True)` | 网页仪表盘/MCP 暴露声明 |
+
+插件 GUI 通过 `builder='相对路径.py:函数名'` 懒加载，函数签名：
+
+```python
+# 设置页分组
+def build_group(parent, ctx=None):
+    ...
+    return group          # 通常为 SettingCardGroup
+
+# 主页右栏卡片
+def build_card(parent=None, ctx=None):
+    ...
+    return card           # 通常为 core_ui.FluentCard 子类
+```
+
+`ctx` 提供 `window`、`app_cfg`、`log`、`load_ui_builder`、`plugin_spec`、`plugin`（系统插件实例）、
+`home` / `settings` 放置声明与 `base_dir`；`home_page` 仅在右栏卡片中提供。builder 只在桌面 GUI
+真正需要界面时加载，内核文件与无头模式不会导入 Qt。
+
+声明完成后可运行离屏回归测试（临时目录叠加一个模拟模块，不改仓库文件）：
+
+```bash
+QT_QPA_PLATFORM=offscreen python tests/test_plugin_declarations.py
+```
+
+> 完整字段说明、进程/线程与组件选型等注意事项请参考 [AGENTS.md](AGENTS.md)；各模块目录与固件约定见 [src/sensors/README.md](src/sensors/README.md)。
 
 ## 10.软件界面
 

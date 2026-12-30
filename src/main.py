@@ -258,22 +258,6 @@ def make_module_icon(info) -> QIcon:
     return make_text_icon(info.get('icon', '?'))
 
 
-# ============================================================
-# 主页模块搜索关键词别名（中文名之外的英文/型号/同义词）
-# ============================================================
-_MODULE_SEARCH_ALIASES = {
-    '力传感器': ('force', 'HX711', '质量', '重量', '称重'),
-    '温度传感器': ('temperature', 'DS18B20', '测温', '温度计', '1-Wire'),
-    '电压传感器': ('voltage', 'ADC', 'ADS1115', 'HX711', 'ESP32', '分压', '采集'),
-    '电学综合': ('electronics', '欧姆定律', '电阻', '电功率', '功率',
-                 'ohm', 'power', 'ACS712', 'ADS1115', 'HX711', '伏安'),
-    '电流传感器': ('current', 'ACS712', 'ADC', '电流采集'),
-    '超声波位移': ('displacement', 'ultrasonic', 'HC-SR04', '距离', '位移', '回波'),
-    '超声波速度': ('velocity', 'ultrasonic', 'HC-SR04', '速度', '回声定位'),
-    'pH传感器': ('ph', '酸碱度', '酸碱', 'acidity', '溶液'),
-}
-
-
 def _html_highlight(text, needle, color):
     """把 text 中与 needle 匹配的片段包上主题色 span（其余部分做 HTML 转义）。"""
     if not needle:
@@ -908,7 +892,7 @@ class HomePageWidget(QWidget):
 
     def __init__(self):
         super().__init__()
-        self._modules = []  # [(icon, name, category, icon_svg, desc), ...]
+        self._modules = []  # [(icon, name, category, info, desc, order, aliases), ...]
         self._tiles = {}    # name -> ModuleFolderTile（磁贴跨重建复用）
         self._project_dialog = None  # 项目信息卡片（首次打开时创建并复用）
         self._manual_dialog = None   # 操作说明弹窗（首次打开时创建并复用）
@@ -942,7 +926,7 @@ class HomePageWidget(QWidget):
         """设置模块列表并重建模块卡片区域。
 
         Args:
-            modules: list of (icon, name, category, icon_info[, desc])
+            modules: list of (icon, name, category, icon_info[, desc, order, aliases])
         """
         self._modules = modules
         self._rebuild_module_cards()
@@ -1188,12 +1172,14 @@ class HomePageWidget(QWidget):
         raw = (text or '').strip()
         needle = raw.lower()
         cats = {m[1]: m[2] for m in self._modules}
+        aliases_by_name = {
+            m[1]: (m[6] if len(m) > 6 else ()) for m in self._modules}
         counts = {'physics': 0, 'chemistry': 0}
         for name, tile in self._tiles.items():
             cat = cats.get(name, 'physics')
             desc = getattr(tile, '_desc', '')
             cat_text = '物理实验' if cat == 'physics' else '化学实验'
-            aliases = _MODULE_SEARCH_ALIASES.get(name, ())
+            aliases = aliases_by_name.get(name, ())
             hay = ' '.join((name, desc, cat_text) + tuple(aliases)).lower()
             match = (not needle) or (needle in hay)
             tile.setVisible(match)
@@ -3808,7 +3794,8 @@ class MainWindow(FluentWindow):
                 continue
             home_modules.append((
                 spec.icon, spec.name, spec.home_group, info,
-                spec.home_description, spec.ui.home.order))
+                spec.home_description, spec.ui.home.order,
+                spec.search_aliases))
         home_page.set_modules(home_modules)
         if hasattr(home_page, 'set_state_provider'):
             home_page.set_state_provider(self._collect_module_runtime_states)
