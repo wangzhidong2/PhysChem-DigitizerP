@@ -18,6 +18,24 @@ import numpy as np
 from core import (
     MultiChannelKernel, ChannelBase, load_sensor_config, save_sensor_config,
     EVENT_CHANNELS_CHANGED, get_logger, CHANNEL_COLORS,
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='current_sensor',
+    name='电流传感器',
+    description='ADC 原始数据采集',
+    icon='A',
+    category='physics',
+    view='current_sensor.py:CurrentSensorWidget',
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=10),
+        home=HomePlacement(show=True, group='physics', order=10),
+        settings=SettingsPlacement(show=False),
+        webui=WebPlacement(show=True, order=10),
+        mcp=McpPlacement(show=True),
+    ),
 )
 
 log = get_logger('current_sensor_kernel')

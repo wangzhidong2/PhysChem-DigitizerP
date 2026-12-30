@@ -23,6 +23,24 @@ import numpy as np
 from core import (
     MultiChannelKernel, ChannelBase, load_sensor_config, save_sensor_config,
     EVENT_CHANNELS_CHANGED, get_logger, CHANNEL_COLORS, SERIAL_AVAILABLE,
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='electronics_sensor',
+    name='电学综合',
+    description='电压/电流同步采集，计算电阻与电功率',
+    icon='E',
+    category='physics',
+    view='electronics_sensor.py:ElectronicsSensorWidget',
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=20),
+        home=HomePlacement(show=True, group='physics', order=20),
+        settings=SettingsPlacement(show=False),
+        webui=WebPlacement(show=True, order=20),
+        mcp=McpPlacement(show=True),
+    ),
 )
 
 log = get_logger('electronics_kernel')

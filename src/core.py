@@ -67,6 +67,128 @@ SAMPLE_INTERVAL_MAX_MS = 10000
 _HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 
 
+# ============================================================
+# 插件声明（纯 Python，内核 / 无头环境可直接读取）
+# ============================================================
+
+@dataclass
+class SidebarPlacement:
+    """侧边栏入口声明。"""
+    show: bool = True
+    position: str = 'top'          # top / bottom
+    order: int = 100
+    label: str = ''                # 空则使用插件 name
+
+
+@dataclass
+class HomePlacement:
+    """主页入口声明。
+
+    - slot='grid'：左栏模块磁贴
+    - slot='rail'：右栏插件卡片，需要 title / builder
+    """
+    show: bool = True
+    slot: str = 'grid'             # grid / rail
+    group: str = ''                # 空则回退插件 category
+    order: int = 100
+    description: str = ''          # 空则回退插件 description
+    title: str = ''                # rail 卡片标题（空则回退插件 name）
+    icon: str = ''                 # rail 卡片图标名（可选）
+    builder: str = ''              # rail 卡片 GUI 懒加载工厂：路径.py:函数名
+
+
+@dataclass
+class SettingsPlacement:
+    """设置页分区声明。"""
+    show: bool = False
+    title: str = ''                # 空则使用插件 name
+    section: str = ''              # 设置分区唯一 id
+    order: int = 100               # 设置分组排序（越小越靠前）
+    builder: str = ''              # GUI 懒加载工厂：相对路径.py:函数名
+
+
+@dataclass
+class WebPlacement:
+    """网页仪表盘（WebUI）声明。"""
+    show: bool = True
+    order: int = 100
+
+
+@dataclass
+class McpPlacement:
+    """MCP 能力声明。"""
+    show: bool = True
+
+
+@dataclass
+class UiSpec:
+    """插件 GUI / 接口面声明。"""
+    sidebar: SidebarPlacement = field(default_factory=SidebarPlacement)
+    home: HomePlacement = field(default_factory=HomePlacement)
+    settings: SettingsPlacement = field(default_factory=SettingsPlacement)
+    webui: WebPlacement = field(default_factory=WebPlacement)
+    mcp: McpPlacement = field(default_factory=McpPlacement)
+
+
+@dataclass
+class PluginSpec:
+    """一个传感器模块或系统插件的内核级自描述声明。
+
+    声明放在内核文件（或系统插件入口 __init__.py）里，不依赖 PySide6；
+    无头模式只读取声明与内核即可，桌面 GUI 再按 view / settings.builder
+    懒加载 Qt 界面。
+    """
+    id: str
+    name: str
+    description: str = ''
+    version: str = ''
+    icon: str = '?'
+    icon_file: str = ''
+    category: str = 'physics'
+    kind: str = 'sensor'           # sensor / plugin
+    view: str = ''                 # "xxx.py:WidgetClass"（相对内核目录）
+    kernel: str = ''               # 仅兼容旧 META；内核文件里通常不需要填
+    ui: UiSpec = field(default_factory=UiSpec)
+
+    def __post_init__(self):
+        self.id = str(self.id or '').strip()
+        if not self.id:
+            raise ValueError('PluginSpec.id 不能为空')
+        self.name = str(self.name or self.id).strip()
+        self.description = str(self.description or '')
+        self.version = str(self.version or '')
+        self.icon = str(self.icon or '?')
+        self.icon_file = str(self.icon_file or '')
+        self.category = str(self.category or 'physics')
+        self.kind = str(self.kind or 'sensor')
+        self.view = str(self.view or '')
+        self.kernel = str(self.kernel or '')
+        if not isinstance(self.ui, UiSpec):
+            raise ValueError('PluginSpec.ui 必须是 UiSpec')
+        # 归一化侧边栏位置
+        if self.ui.sidebar.position not in ('top', 'bottom'):
+            self.ui.sidebar.position = 'top'
+        # 归一化主页 slot
+        if self.ui.home.slot not in ('grid', 'rail'):
+            self.ui.home.slot = 'grid'
+
+    @property
+    def home_group(self):
+        return self.ui.home.group or self.category
+
+    @property
+    def home_description(self):
+        return self.ui.home.description or self.description
+
+    @property
+    def sidebar_label(self):
+        return self.ui.sidebar.label or self.name
+
+    @property
+    def settings_title(self):
+        return self.ui.settings.title or self.name
+
+
 def normalize_baudrate(value, default=DEFAULT_BAUDRATE):
     """把波特率配置归一化为合法整数；非法/缺失时回退默认 115200。"""
     try:

@@ -13,6 +13,25 @@ import math
 from core import (
     MultiChannelKernel, ChannelBase, load_sensor_config, save_sensor_config,
     get_logger, CHANNEL_COLORS,
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='temperature_sensor',
+    name='温度传感器',
+    description='DS18B20 温度采集与换算',
+    icon='T',
+    icon_file='icon.svg',
+    category='physics',
+    view='temperature_sensor.py:TemperatureSensorWidget',
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=50),
+        home=HomePlacement(show=True, group='physics', order=50),
+        settings=SettingsPlacement(show=False),
+        webui=WebPlacement(show=True, order=50),
+        mcp=McpPlacement(show=True),
+    ),
 )
 
 log = get_logger('temperature_sensor_kernel')

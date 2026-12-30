@@ -18,6 +18,34 @@ import sys
 import secrets
 import threading
 
+from core import (
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='flaskserver',
+    name='flaskserver',
+    description='浏览器仪表盘与 REST 接口',
+    version='2.2.0',
+    icon='API',
+    category='plugin',
+    kind='plugin',
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=False),
+        home=HomePlacement(
+            show=True, slot='rail', group='core', order=90,
+            title='数据接口', icon='IOT',
+            description='浏览器仪表盘与 REST 接口',
+            builder='ui_home.py:build_card'),
+        settings=SettingsPlacement(
+            show=True, title='数据接口', section='data_api', order=40,
+            builder='ui_settings.py:build_group'),
+        webui=WebPlacement(show=True),
+        mcp=McpPlacement(show=True),
+    ),
+)
+
 # 顶层绝不 import flask —— flask 未装时插件仍须可加载（缺失无影响）。
 # 可用性探测用 find_spec 延迟完成，真正导入在 start() 里。
 

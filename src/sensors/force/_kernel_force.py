@@ -18,6 +18,24 @@ from core import (
     MultiChannelKernel, ChannelBase, load_sensor_config, save_sensor_config,
     EVENT_CHANNEL_STATE, EVENT_CHANNELS_CHANGED,
     get_logger, CHANNEL_COLORS,
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='force_sensor',
+    name='力传感器',
+    description='HX711 力/质量传感器测量',
+    icon='F',
+    category='physics',
+    view='force_sensor.py:ForceSensorWidget',
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=30),
+        home=HomePlacement(show=True, group='physics', order=30),
+        settings=SettingsPlacement(show=False),
+        webui=WebPlacement(show=True, order=30),
+        mcp=McpPlacement(show=True),
+    ),
 )
 
 log = get_logger('force_sensor_kernel')

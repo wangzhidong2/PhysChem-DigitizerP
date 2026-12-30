@@ -14,6 +14,25 @@ View（ultrasonic_displacement.py）只负责控件；本文件负责：
 from core import (
     MultiChannelKernel, ChannelBase, load_sensor_config, save_sensor_config,
     get_logger, CHANNEL_COLORS,
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='ultrasonic_displacement',
+    name='超声波位移',
+    description='测量物体位移和运动轨迹',
+    icon='x',
+    icon_file='icon.svg',
+    category='physics',
+    view='ultrasonic_displacement.py:UltrasonicWidget',
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=60),
+        home=HomePlacement(show=True, group='physics', order=60),
+        settings=SettingsPlacement(show=False),
+        webui=WebPlacement(show=True, order=60),
+        mcp=McpPlacement(show=True),
+    ),
 )
 
 log = get_logger('ultrasonic_displacement_kernel')

@@ -18,6 +18,24 @@ from core import (
     EVENT_CHANNELS_CHANGED, get_logger,
     ADC_BITS_OPTIONS, VREF,
     ADS1115_PGA_RANGES, ADS1115_CHANNELS,
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='voltage_sensor',
+    name='电压传感器',
+    description='ADC 电压采集与分压换算',
+    icon='V',
+    category='physics',
+    view='voltage_sensor.py:VoltageSensorWidget',
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=80),
+        home=HomePlacement(show=True, group='physics', order=80),
+        settings=SettingsPlacement(show=False),
+        webui=WebPlacement(show=True, order=80),
+        mcp=McpPlacement(show=True),
+    ),
 )
 
 log = get_logger('voltage_sensor_kernel')

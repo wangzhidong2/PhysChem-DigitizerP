@@ -15,6 +15,25 @@ from core import (
     MultiChannelKernel, ChannelBase, load_sensor_config, save_sensor_config,
     EVENT_SAMPLE_RECORDED, EVENT_CHANNELS_CHANGED,
     get_logger, CHANNEL_COLORS,
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='ultrasonic_velocity',
+    name='超声波速度',
+    description='回声定位法测量物体速度',
+    icon='v',
+    icon_file='icon_velocity.svg',
+    category='physics',
+    view='ultrasonic_velocity.py:UltrasonicVelocityWidget',
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=70),
+        home=HomePlacement(show=True, group='physics', order=70),
+        settings=SettingsPlacement(show=False),
+        webui=WebPlacement(show=True, order=70),
+        mcp=McpPlacement(show=True),
+    ),
 )
 
 log = get_logger('ultrasonic_velocity_kernel')

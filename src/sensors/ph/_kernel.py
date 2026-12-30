@@ -13,6 +13,24 @@ import numpy as np
 from core import (
     MultiChannelKernel, ChannelBase, load_sensor_config, save_sensor_config,
     get_logger, CHANNEL_COLORS,
+    PluginSpec, UiSpec, SidebarPlacement, HomePlacement, SettingsPlacement,
+    WebPlacement, McpPlacement,
+)
+
+PLUGIN = PluginSpec(
+    id='ph_sensor',
+    name='pH传感器',
+    description='测量溶液酸碱度',
+    icon='pH',
+    category='chemistry',
+    view='ph_sensor.py:PhSensorWidget',
+    ui=UiSpec(
+        sidebar=SidebarPlacement(show=True, order=40),
+        home=HomePlacement(show=True, group='chemistry', order=40),
+        settings=SettingsPlacement(show=False),
+        webui=WebPlacement(show=True, order=40),
+        mcp=McpPlacement(show=True),
+    ),
 )
 
 log = get_logger('ph_sensor_kernel')
