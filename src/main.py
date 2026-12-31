@@ -1220,6 +1220,12 @@ class HomePageWidget(QWidget):
         self._empty_state.setVisible(bool(needle) and total == 0)
         self.content_layout.activate()
 
+    @staticmethod
+    def _module_sort_key(module, pinned):
+        """磁贴/搜索结果排序键：置顶优先，其次声明 order，最后按名称。"""
+        order = module[5] if len(module) > 5 else 100
+        return (0 if module[1] in pinned else 1, order, module[1])
+
     def _open_first_match(self):
         """回车打开当前搜索结果中的第一个模块（按置顶与分组顺序）。"""
         if not self._search_edit.text().strip():
@@ -1227,7 +1233,7 @@ class HomePageWidget(QWidget):
         pinned = set(app_cfg.pinnedModules.value or [])
         for cat in ('physics', 'chemistry'):
             mods = [m for m in self._modules if m[2] == cat]
-            mods.sort(key=lambda m: (0 if m[1] in pinned else 1, m[1]))
+            mods.sort(key=lambda m: self._module_sort_key(m, pinned))
             for mod in mods:
                 tile = self._tiles.get(mod[1])
                 if tile is not None and tile.isVisible():
@@ -1641,8 +1647,7 @@ class HomePageWidget(QWidget):
         pinned = set(app_cfg.pinnedModules.value or [])
 
         def _sort_key(m):
-            order = m[5] if len(m) > 5 else 100
-            return (0 if m[1] in pinned else 1, order, m[1])
+            return self._module_sort_key(m, pinned)
 
         phys = [m for m in self._modules if m[2] == 'physics']
         chem = [m for m in self._modules if m[2] == 'chemistry']

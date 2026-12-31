@@ -212,6 +212,7 @@ def discover_sensor_plugins(sensors_dir):
             if os.path.isfile(kp) and kp not in kernel_files:
                 kernel_files.append(kp)
 
+        used_view_files = set()
         for kernel_file in kernel_files:
             try:
                 mod = _load_python_file(kernel_file, '_sensor_kernel')
@@ -279,8 +280,33 @@ def discover_sensor_plugins(sensors_dir):
                 'module_dir': sub_dir,
                 'legacy_view_files': view_files,
             })
+            if view_file is not None:
+                used_view_files.add(os.path.abspath(view_file))
             log.info("✓ 已发现插件 %s (%s) <- %s",
                      spec.name, spec.category, os.path.basename(kernel_file))
+
+        # 兼容更早的纯 GUI 模块：只有 View META、没有内核文件
+        for view_file, meta in view_files:
+            if os.path.abspath(view_file) in used_view_files:
+                continue
+            key = meta.get('key') or os.path.splitext(
+                os.path.basename(view_file))[0]
+            if key in seen_ids:
+                log.warning("重复的插件 id，已跳过: %s (%s)", key, view_file)
+                continue
+            seen_ids.add(key)
+            spec = _fallback_spec_from_meta(meta, view_file)
+            records.append({
+                'spec': spec,
+                'kernel_class': None,
+                'kernel_file': None,
+                'view_file': view_file,
+                'view_class_name': meta.get('class', '') or spec.id,
+                'module_dir': sub_dir,
+                'legacy_view_files': view_files,
+            })
+            log.info("✓ 已发现旧式模块 %s (%s) <- %s",
+                     spec.name, spec.category, os.path.basename(view_file))
 
     records.sort(key=lambda r: (r['spec'].ui.sidebar.order,
                                 r['spec'].name))
@@ -357,6 +383,9 @@ def build_registry(sensors_dir=None, log_enabled=True, registry=None):
     for record in discover_sensor_plugins(d):
         spec = record['spec']
         cls = record['kernel_class']
+        if cls is None:
+            log.info('模块 %s 没有内核，跳过无头注册', spec.id)
+            continue
         try:
             kernel = cls()
         except Exception as e:
@@ -379,6 +408,21 @@ def build_registry(sensors_dir=None, log_enabled=True, registry=None):
 # ============================================================
 
 PLUGIN_META_PATTERN = re.compile(r'#\s*===\s*PLUGIN\s+META\s*===\s*(.*)', re.S)
+PLUGIN_DECL_PATTERN = re.compile(r'^\s*PLUGIN\s*=\s*PluginSpec\s*\(', re.M)
+
+
+def _is_plugin_entry(init_path):
+    """静态判断目录入口是否声明了插件，避免把内嵌库/普通包当插件执行。"""
+    try:
+        with open(init_path, 'r', encoding='utf-8') as f:
+            text = f.read()
+    except Exception as e:
+        log.warning("读取插件文件失败 %s: %s", init_path, e)
+        return False
+    if PLUGIN_DECL_PATTERN.search(text):
+        return True
+    head = ''.join(text.splitlines(True)[:50])
+    return PLUGIN_META_PATTERN.search(head) is not None
 
 
 def parse_plugin_meta(init_path):
@@ -430,6 +474,8 @@ def load_plugins(app_dir):
         plugin_dir = os.path.join(app_dir, sub)
         init_path = os.path.join(plugin_dir, '__init__.py')
         if not os.path.isfile(init_path):
+            continue
+        if not _is_plugin_entry(init_path):
             continue
         mod_name = 'physchem_plugin_%s' % sub
         try:
