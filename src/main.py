@@ -872,11 +872,12 @@ class DependencyRow(QWidget):
 # 主页
 # ============================================================
 class HomePageWidget(QWidget):
-    """主页面 —— 左侧主内容（头部 + 搜索 + 模块网格）+ 右侧数据接口 / 依赖状态栏。
+    """主页面 —— 左侧主内容（头部 + 模块网格）+ 右侧数据接口 / 依赖状态栏。
 
     左栏顶部一张卡片集中展示应用图标、名称、版本，以及「项目信息」
     「使用说明」两个入口：点击仍分别打开 `ProjectInfoDialog` 与可滚动的
     `ManualDialog`，功能与原来的整行入口卡完全一致，但不再各占一行。
+    模块搜索框由 MainWindow 挂到窗口标题栏（标题文字右侧），任意页面可用。
 
     右栏固定展示「数据接口」与「依赖状态」两张卡片（与滚动区分离，不随
     模块列表滚动）；数据接口插件缺失时只隐藏数据接口卡片，依赖状态卡片
@@ -1011,7 +1012,7 @@ class HomePageWidget(QWidget):
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
 
-        # 主体两栏：左侧为可滚动主内容（头部 + 搜索 + 模块网格），右侧为固定的
+        # 主体两栏：左侧为可滚动主内容（头部 + 模块网格），右侧为固定的
         # 「数据接口」栏；插件缺失时整栏隐藏，左侧自动铺满
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -1037,8 +1038,8 @@ class HomePageWidget(QWidget):
         # ========== 应用信息头部（项目信息 / 使用说明入口） ==========
         self.content_layout.addWidget(self._build_hero())
 
-        # ========== 搜索栏（Ctrl+K 聚焦，输入即过滤模块） ==========
-        self.content_layout.addWidget(self._build_search_bar())
+        # ========== 搜索框：由 MainWindow 挂到窗口标题栏 ==========
+        self._search_bar = self._build_search_bar()
         self._empty_state = QWidget(self.content)
         empty_row = QHBoxLayout(self._empty_state)
         empty_row.setContentsMargins(2, 0, 2, 0)
@@ -1137,10 +1138,13 @@ class HomePageWidget(QWidget):
         self._apply_theme_styles()
 
     def _build_search_bar(self):
-        """模块搜索栏：Ctrl+K 聚焦，输入即过滤磁贴，Esc 清空。"""
-        bar = QWidget(self)
+        """模块搜索栏：Ctrl+K 聚焦，输入即过滤磁贴，Esc 清空。
+
+        控件由 MainWindow 安装到窗口标题栏，不放在主页内容区。
+        """
+        bar = QWidget()
         row = QHBoxLayout(bar)
-        row.setContentsMargins(2, 0, 2, 0)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
 
         self._search_edit = HomeSearchEdit(bar)
@@ -3690,6 +3694,7 @@ class MainWindow(FluentWindow):
         home_page = HomePageWidget()
         home_page.module_clicked.connect(self.on_home_module_clicked)
         home_page.setObjectName("home_page")
+        self._install_titlebar_search(home_page)
         self.addSubInterface(home_page, FIF.HOME, "主页")
         self.modules["主页"] = home_page
         self.module_widgets.append(home_page)
@@ -3827,7 +3832,7 @@ class MainWindow(FluentWindow):
 
         # 默认显示主页
         self.switchTo(home_page)
-        # 全局 Ctrl+K：任意页面切回主页并聚焦模块搜索框
+        # 全局 Ctrl+K：任意页面切回主页并聚焦标题栏模块搜索框
         self._search_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
         self._search_shortcut.activated.connect(self._focus_home_search)
 
@@ -3835,6 +3840,34 @@ class MainWindow(FluentWindow):
         # 放到事件循环里延迟启动：不阻塞窗口显示，失败也能弹 InfoBar 提示
         if self.data_plugin is not None:
             QTimer.singleShot(0, home_page._autostart_data_server)
+
+    def _install_titlebar_search(self, home_page):
+        """把主页模块搜索框挂到窗口标题栏（标题文字右侧）。
+
+        标题栏由 FluentWindow 的 FluentTitleBar 提供：布局顺序为
+        [图标, 标题, 搜索框, 弹簧, 窗口按钮]。若窗口类型没有该布局
+        （兼容兜底），仍放回主页内容区顶部。
+        """
+        bar = getattr(home_page, '_search_bar', None)
+        if bar is None:
+            return
+        title_layout = getattr(self.titleBar, 'hBoxLayout', None)
+        if title_layout is None:
+            home_page.content_layout.insertWidget(1, bar)
+        else:
+            title_layout.insertSpacing(2, 16)
+            title_layout.insertWidget(
+                3, bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        search_edit = getattr(home_page, '_search_edit', None)
+        if search_edit is not None:
+            search_edit.textChanged.connect(self._on_titlebar_search_changed)
+
+    def _on_titlebar_search_changed(self, text):
+        """在任意页面输入标题栏搜索词时切回主页，显示筛选结果。"""
+        if (text or '').strip():
+            home = self.modules.get("主页")
+            if home is not None and self.stackedWidget.currentWidget() is not home:
+                self.switchTo(home)
 
     def _ensure_lan_token(self):
         """代理到主页右栏插件卡片，供设置页等同链路调用。"""
